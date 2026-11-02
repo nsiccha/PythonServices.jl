@@ -1,0 +1,6 @@
+-r requirements.txt
+bridgestan==2.9.0
+nutpie[stan]==0.16.11
+jax
+numpyro
+scipy

@@ -1,0 +1,70 @@
+name: Run tests
+on:
+  push:
+    branches: [main, master, dev]
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  test:
+    if: github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: ['lts', '1', 'pre']
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Install Python test dependencies
+        env:
+          PYTHONSERVICES_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: julia -e 'run(`$(ENV["PYTHONSERVICES_TEST_PYTHON"]) -m pip install -r test/requirements.txt`)'
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Test document-only generation
+        env:
+          PYTHONSERVICES_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: julia --project --color=yes -e 'using Pkg; Pkg.test()'
+  models:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BRIDGESTAN_VERSION: '2.9.0'
+      NUTPIE_VERSION: '0.16.11'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: 'lts'
+      - uses: julia-actions/cache@v2
+      - name: Prepare optional Julia integrations
+        run: julia test/provision.jl "$RUNNER_TEMP/models-env"
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Install Python runtimes
+        run: python -m pip install -r test/requirements.txt "bridgestan==$BRIDGESTAN_VERSION" "nutpie[stan]==$NUTPIE_VERSION" jax numpyro scipy
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bridgestan
+          key: bridgestan-${{ env.BRIDGESTAN_VERSION }}-${{ runner.os }}
+      - name: Test HTMXObjects adapter and model runtimes
+        env:
+          PYTHONSERVICES_TEST_HTMX: '1'
+          PYTHONSERVICES_TEST_MODELS: ${{ runner.temp }}/models-env
+          PYTHONSERVICES_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+          PYTHONSERVICES_TEST_PYTHON_MODELS: '1'
+        run: julia --project="$RUNNER_TEMP/models-env" --color=yes test/runtests.jl

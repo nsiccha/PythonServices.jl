@@ -1,0 +1,279 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PS service",
+    "version": "1.2.0"
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "index",
+        "summary": "Status of the service.",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "operationId": "docs",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/inner": {
+      "get": {
+        "operationId": "inner",
+        "summary": "The report of the day.",
+        "responses": {
+          "200": {
+            "description": "A day's report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PSReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/inner/alarms/{kenn}": {
+      "get": {
+        "operationId": "alarms",
+        "summary": "Alarms of one probe",
+        "parameters": [
+          {
+            "name": "kenn",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "the probe's id"
+            }
+          },
+          {
+            "name": "k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "description": "threshold multiple",
+              "default": 3.0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PSAlarm"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/note": {
+      "post": {
+        "operationId": "note",
+        "summary": "Save a note.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "level": {
+                    "type": "integer",
+                    "default": 1
+                  },
+                  "text": {
+                    "type": "string",
+                    "default": ""
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "level": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "level"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/tree": {
+      "get": {
+        "operationId": "tree",
+        "responses": {
+          "200": {
+            "description": "A tree node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PSNode"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PSAlarm": {
+        "description": "One alarm of the rule.\n\nRaised when two neighbouring probes exceed the threshold in the same hour.",
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start hour (UTC)."
+          },
+          "probes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rain_share": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Share of the rise that rain explains; a description long enough to be wrapped over more than one line of Python."
+          }
+        },
+        "required": [
+          "start",
+          "probes",
+          "rain_share"
+        ]
+      },
+      "PSNode": {
+        "description": "A tree node.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PSNode"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "children"
+        ]
+      },
+      "PSReport": {
+        "description": "A day's report.",
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "ps_low",
+              "ps_high"
+            ]
+          },
+          "from": {
+            "type": "integer"
+          },
+          "json": {
+            "type": "string"
+          },
+          "alarms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PSAlarm"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "note"
+            ]
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "anything": {}
+        },
+        "required": [
+          "day",
+          "level",
+          "from",
+          "json",
+          "alarms",
+          "extra",
+          "counts",
+          "anything"
+        ]
+      }
+    }
+  }
+}
