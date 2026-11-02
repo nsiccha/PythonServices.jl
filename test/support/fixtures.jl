@@ -10,6 +10,6 @@ using TestItemRunner
         package="ps_service", copyright="2026 Test Holder",
         openapi_url="/openapi", docs_url="/docs", kwargs...)
 
-    include("python_helpers.jl")
+    include(joinpath(@__DIR__, "python_helpers.jl"))
 
 end
