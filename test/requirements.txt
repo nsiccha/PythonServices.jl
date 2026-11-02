@@ -1,0 +1,7 @@
+fastapi
+pydantic
+uvicorn
+python-multipart
+httpx
+pytest
+pycodestyle

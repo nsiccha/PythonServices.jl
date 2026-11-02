@@ -1,0 +1,65 @@
+# PythonServices.jl
+
+Generate a standalone FastAPI service from an OpenAPI document, with pydantic models, typed endpoints, a backend interface, Docker packaging, and executable contract tests.
+
+```julia
+using PythonServices
+import JSON
+
+document = JSON.parsefile("openapi.json")
+python_service(document, "service";
+    package="my_service", copyright="2026 Jane Doe")
+```
+
+The document can be an `AbstractDict` or a `NamedTuple`. Its `info.title` and `info.version` determine the generated package's metadata. Generation leaves the input unchanged. `openapi_url` and `docs_url` default to `/openapi.json` and `/docs`; a default occupied by an operation is disabled. Pass a path explicitly to use it for the document or Swagger UI, or `nothing` to disable it.
+
+With HTMXObjects loaded, the existing app-type call is available:
+
+```julia
+using HTMXObjects
+using PythonServices: python_service
+
+python_service(ApiV1, "service";
+    package="my_service", copyright="2026 Jane Doe",
+    title="My API", version="1.0.0")
+```
+
+The adapter uses `openapi(ApiV1)` and preserves the app's `OpenAPIRoutes` and `SwaggerRoutes` mount paths. HTMXObjects is optional; document-only generation does not load it.
+
+## Implement the backend
+
+Generation writes `<package>/{models,backend,app}.py`, the original document, `pyproject.toml`, a Dockerfile, a README, a license, and `tests/test_contract.py`. Override the keyword-only methods of `Backend` in your own module, then set `MY_SERVICE_BACKEND=module:ClassName`. Unimplemented methods answer HTTP 501. `CallerFault(status, message)` returns a caller-facing error.
+
+```sh
+cd service
+python -m pip install '.[test]'
+python -m pytest
+uvicorn my_service.app:create_app --factory
+```
+
+Generated Python uses at most 79 columns. The default output license is GPL-3.0-or-later; `license="GPL-3.0-only"` and `license="MIT"` are also supported. The Julia package itself is MIT-licensed.
+
+## Statistical models
+
+Pass `models=(; name=model, ...)` to add `/models/<name>/fit`, `/predict`, and `/log_likelihood` for the operations each model supports. Requests carry data and draws; the service keeps no fitted state. Custom backend methods can call `self.models.<name>`.
+
+- Load StanBlocks for SLIC models, Stan models, or model descriptors. The generated service runs BridgeStan 2.9.0 and nutpie 0.16.11, requiring Python 3.12 or later. Predictions and log likelihoods recompute transformed parameters using the request's data.
+- Load ReactiveKernelsPPL for bound RKPPL models or structural plans. The generated service runs the emitted JAX module through NumPyro, exposing fitting and log likelihoods.
+
+By default, generation emits two reference draws and their Julia log likelihoods for the Python tests. For Stan this compiles the model with BridgeStan. `reference_draws=0` disables reference generation. The Dockerfile prepares model artifacts during its build.
+
+## Verification
+
+Install `test/requirements.txt` into a Python environment, set `PYTHONSERVICES_TEST_PYTHON` to its executable, and run `julia --project -e 'using Pkg; Pkg.test()'`. Without the Python dependencies, the Python checks report skips.
+
+To exercise both runtimes, also install `test/requirements-models.txt` and set `PYTHONSERVICES_TEST_PYTHON_MODELS=1`; any skipped runtime check then fails. For the optional Julia extensions, `julia test/provision.jl /path/to/test-env` prepares a separate environment with pinned public dependencies. Run:
+
+```sh
+PYTHONSERVICES_TEST_HTMX=1 \
+PYTHONSERVICES_TEST_MODELS=/path/to/test-env \
+PYTHONSERVICES_TEST_PYTHON=/path/to/venv/bin/python \
+PYTHONSERVICES_TEST_PYTHON_MODELS=1 \
+julia --project=/path/to/test-env test/runtests.jl
+```
+
+The extraction preserves HTMXObjects' generator behavior. It does not translate Julia route bodies: business logic belongs in the backend. The supported OpenAPI schema surface includes component references, objects, arrays, dictionaries, nullable values, enums, and date/time values; unsupported schema types raise an error.
