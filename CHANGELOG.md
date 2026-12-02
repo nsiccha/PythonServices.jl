@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Escape request parameter names `self`, `backend`, and `unimplemented` in generated Python signatures. Preserve their original query, path, and form names through aliases, including when a suffixed name is also present. These inputs previously produced invalid Python, failed endpoint calls, or errors instead of the default HTTP 501 response.
+
 ## 0.1.0
 
 - Extract the FastAPI service generator and BridgeStan/nutpie and NumPyro runtimes from HTMXObjects 0.1.41.
