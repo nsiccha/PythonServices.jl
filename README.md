@@ -65,7 +65,7 @@ By default, generation emits two reference draws and their Julia log likelihoods
 
 PythonServices 0.1.2 generates dependency floors checked against the current releases on 2026-12-02. Ordinary services require Python 3.11 or later; services with models require Python 3.12 or later. The default Docker image uses Python 3.14, the newest Python with published nutpie wheels. Pass `python="3.15"` for a service without Stan models; installing nutpie on Python 3.15 requires a source build, which this update has not verified. BridgeStan 2.9.0 and nutpie 0.16.11 remain the current releases.
 
-Install `test/requirements.txt` into a Python environment, set `PYTHONSERVICES_TEST_PYTHON` to its executable, and run `julia --project -e 'using Pkg; Pkg.test()'`. Without the Python dependencies, the Python checks report skips.
+Install `test/requirements.txt` into a Python environment and set `PYTHONSERVICES_TEST_PYTHON` to its executable. Prepare the Julia environment with `julia test/provision.jl /path/to/test-env --core`, then run `julia --project=/path/to/test-env test/runtests.jl`. Without the Python dependencies, the Python checks report skips.
 
 To exercise both runtimes, also install `test/requirements-models.txt` and set `PYTHONSERVICES_TEST_PYTHON_MODELS=1`; any skipped runtime check then fails. For the optional Julia extensions, `julia test/provision.jl /path/to/test-env` prepares a separate environment with pinned public dependencies. Run:
 
@@ -77,6 +77,6 @@ PYTHONSERVICES_TEST_PYTHON_MODELS=1 \
 julia --project=/path/to/test-env test/runtests.jl
 ```
 
-The provisioning revisions record the maintained lines checked on 2026-12-02; refresh the complete dependency set when updating them. Set `JULIA_PKG_PRECOMPILE_AUTO=0` when only resolving the environment. This does not run models; the model tests above do.
+The provisioning revisions record the maintained lines checked on 2026-12-02; refresh the complete dependency set when updating them. Both modes select the published `nsiccha/PrecompileTools.jl` `dogfood` revision of current 1.4.0 that preserves Julia 1.10/1.11 support; the registered 1.4.0 release requires Julia 1.12. This is a compatibility extension, not an upstream support-policy bug. Set `JULIA_PKG_PRECOMPILE_AUTO=0` when only resolving the environment. This does not run models; the model tests above do.
 
 The extraction preserves HTMXObjects' generator behavior. It does not translate Julia route bodies: business logic belongs in the backend. The supported OpenAPI schema surface includes component references, objects, arrays, dictionaries, nullable values, enums, and date/time values; unsupported schema types raise an error.
