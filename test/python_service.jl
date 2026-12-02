@@ -21,9 +21,9 @@ using TestItemRunner
     end
     @test startswith(read_file("LICENSE"), "                    GNU GENERAL PUBLIC LICENSE")
     @test contains(read_file("pyproject.toml"), "license = \"GPL-3.0-or-later\"")
-    @test contains(read_file("pyproject.toml"), "\"python-multipart>=0.0.9\"")   # `note` takes a form
+    @test contains(read_file("pyproject.toml"), "\"python-multipart>=0.0.34\"")   # `note` takes a form
     @test contains(read_file("pyproject.toml"), "\"fastapi>=0.165.0\"")
-    @test contains(read_file("pyproject.toml"), "\"pydantic>=2.9.0\"")
+    @test contains(read_file("pyproject.toml"), "\"pydantic>=2.14.4\"")
     # The image runs the installed package as an unprivileged user, so files
     # copied with the build host's modes (0600 under umask 077) stay readable.
     @test contains(read_file("Dockerfile"), "RUN chmod -R a+rX /tmp/service \\\n    && pip install --no-cache-dir /tmp/service")

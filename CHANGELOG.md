@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- Accept equivalent JSON and URL-encoded request bodies from current HTMXObjects OpenAPI documents. Both encodings validate through the same generated fields and preserve the backend's keyword arguments, aliases, defaults, and repeated array fields.
+- Refresh the generated Python dependency floors to the current releases and use HTTPX2 for the test client. Ordinary services require Python 3.11 or later; model services require Python 3.12 or later. Generated Dockerfiles default to Python 3.14, the newest version with published nutpie wheels.
+- Update the optional Julia integration environment to the maintained package revisions, including ReactiveKernelsPPL's MutatingFunctions dependency. Keep Julia 1.10 coverage explicit and update the workflow actions. Model CI installs the shared model requirements file.
+
 ## 0.1.3
 
 - Validate returned Pydantic models after assignment or copying, including models in lists and dictionaries. Invalid responses return 500. Unset fields stay absent and aliases, explicit defaults and allowed nulls survive.

@@ -215,11 +215,11 @@ end
     @test occursin("self.jaxm = JaxModel(__package__ + \".jaxm.model\")", runtime)
     @test read_file("ps_service/runtime/stanm/model.stan") == PythonModelFixtures.STAN
     pyproject = read_file("pyproject.toml")
-    for dependency in ("bridgestan==2.9.0", "nutpie[stan]==0.16.11", "jax>=0.4.30", "numpyro>=0.15", "scipy>=1.11")
+    for dependency in ("bridgestan==2.9.0", "nutpie[stan]==0.16.11", "jax>=0.12.1", "numpyro>=0.22.0", "scipy>=1.18.1")
         @test occursin("\"$dependency\"", pyproject)
     end
     # Both runtimes need numpy; it is listed once.
-    @test count("\"numpy>=1.26\"", pyproject) == 1
+    @test count("\"numpy>=2.5.5\"", pyproject) == 1
     @test occursin("requires-python = \">=3.12\"", pyproject)
     @test occursin("packages = [\"ps_service\", \"ps_service.runtime\", \"ps_service.runtime.jaxm\", \"ps_service.runtime.stanm\"]", pyproject)
     @test occursin("\"ps_service.runtime.stanm\" = [\"model.stan\", \"interface.json\"]", pyproject)
@@ -261,7 +261,7 @@ end
     using PythonServices
     python = service_python()
     if python === nothing
-        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
+        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx2 and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
     else
         dir = mktempdir()
         generate_service(dir; models=demo_models())
@@ -290,9 +290,10 @@ end
 @testitem "the models CI job installs the releases python_service pins" tags=[:unit] begin
     using PythonServices
     workflow = read(joinpath(pkgdir(PythonServices), ".github", "workflows", "test.yml"), String)
-    @test occursin("BRIDGESTAN_VERSION: '$(PythonServices._PY_BRIDGESTAN_VERSION)'", workflow)
-    @test occursin("NUTPIE_VERSION: '$(PythonServices._PY_NUTPIE_VERSION)'", workflow)
-    @test occursin("\"bridgestan==\$BRIDGESTAN_VERSION\" \"nutpie[stan]==\$NUTPIE_VERSION\"", workflow)
+    requirements = read(joinpath(pkgdir(PythonServices), "test", "requirements-models.txt"), String)
+    @test occursin("bridgestan==$(PythonServices._PY_BRIDGESTAN_VERSION)", requirements)
+    @test occursin("nutpie[stan]==$(PythonServices._PY_NUTPIE_VERSION)", requirements)
+    @test occursin("pip install --upgrade -r test/requirements-models.txt", workflow)
     @test !occursin("cmdstan", lowercase(workflow))
 end
 

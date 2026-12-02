@@ -43,6 +43,8 @@ Generated Python uses at most 79 columns. The default output license is GPL-3.0-
 
 Request parameter names that collide with generated bindings (`self`, `backend`, and `unimplemented`) gain a trailing underscore in Python, with a numeric suffix if needed for uniqueness. Their query, path, and form names stay unchanged. This correction requires PythonServices 0.1.1 or later.
 
+From PythonServices 0.1.4, an operation may accept both JSON and URL-encoded forms when the two media entries describe the same object schema, as current HTMXObjects routes do. Both formats call the same backend keyword arguments and share validation. Repeated form keys supply array fields. Different schemas for the two encodings are rejected during generation.
+
 ### Missing values and explicit nulls
 
 - An omitted property or parameter takes its declared default, or `None` if it has none. Generated wheels include `py.typed`. Check for `None` before using a value whose type includes it. For Pydantic models, `model_fields_set` distinguishes an omitted field from one explicitly supplied.
@@ -61,6 +63,8 @@ By default, generation emits two reference draws and their Julia log likelihoods
 
 ## Verification
 
+PythonServices 0.1.2 generates dependency floors checked against the current releases on 2026-12-02. Ordinary services require Python 3.11 or later; services with models require Python 3.12 or later. The default Docker image uses Python 3.14, the newest Python with published nutpie wheels. Pass `python="3.15"` for a service without Stan models; installing nutpie on Python 3.15 requires a source build, which this update has not verified. BridgeStan 2.9.0 and nutpie 0.16.11 remain the current releases.
+
 Install `test/requirements.txt` into a Python environment, set `PYTHONSERVICES_TEST_PYTHON` to its executable, and run `julia --project -e 'using Pkg; Pkg.test()'`. Without the Python dependencies, the Python checks report skips.
 
 To exercise both runtimes, also install `test/requirements-models.txt` and set `PYTHONSERVICES_TEST_PYTHON_MODELS=1`; any skipped runtime check then fails. For the optional Julia extensions, `julia test/provision.jl /path/to/test-env` prepares a separate environment with pinned public dependencies. Run:
@@ -72,5 +76,7 @@ PYTHONSERVICES_TEST_PYTHON=/path/to/venv/bin/python \
 PYTHONSERVICES_TEST_PYTHON_MODELS=1 \
 julia --project=/path/to/test-env test/runtests.jl
 ```
+
+The provisioning revisions record the maintained lines checked on 2026-12-02; refresh the complete dependency set when updating them. Set `JULIA_PKG_PRECOMPILE_AUTO=0` when only resolving the environment. This does not run models; the model tests above do.
 
 The extraction preserves HTMXObjects' generator behavior. It does not translate Julia route bodies: business logic belongs in the backend. The supported OpenAPI schema surface includes component references, objects, arrays, dictionaries, nullable values, enums, and date/time values; unsupported schema types raise an error.

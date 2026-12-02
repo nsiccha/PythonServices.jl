@@ -30,7 +30,8 @@ const _PY_MODEL_ATTRIBUTES = Set(["construct", "copy", "dict", "from_orm", "json
 const _PY_MODULE_NAMES = Set(["Any", "Annotated", "BaseModel", "ConfigDict", "Field",
     "Literal", "date", "datetime", "Backend", "CallerFault", "FastAPI", "Form",
     "JSONResponse", "Path", "Query", "Body", "Request", "_response_value",
-    "AfterValidator", "SkipJsonSchema", "TypeAlias", "_Omitted"])
+    "AfterValidator", "SkipJsonSchema", "TypeAlias", "_Omitted",
+    "APIRoute", "get_openapi", "JsonFormRoute", "FORM_ARRAYS"])
 
 # Locals of `create_app` an endpoint function must not shadow.
 const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
@@ -471,7 +472,11 @@ struct _PyParam
     type::_PyType
     default::Union{Nothing,String}   # Python source; `nothing` = required
     description::Union{Nothing,String}
+    embed::Bool
 end
+
+_PyParam(name, alias, marker, type, default, description) =
+    _PyParam(name, alias, marker, type, default, description, false)
 
 struct _PyOperation
     path::String
@@ -484,9 +489,10 @@ struct _PyOperation
     params::Vector{_PyParam}
     form_fields::Vector{Pair{_PyParam,String}}  # backend parameter => form attribute
     returns::_PyType
+    form_arrays::Union{Nothing,Vector{String}}
 end
 
-function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint)
+function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint; embed=false)
     name, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
     T = _py_type(c, schema, hint * _py_capwords(wire))
     default = _pyget(schema, "default")
@@ -499,7 +505,7 @@ function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint)
     else
         _py_value(default)
     end
-    _PyParam(name, alias, marker, T, source, _pyget(schema, "description"))
+    _PyParam(name, alias, marker, T, source, _pyget(schema, "description"), embed)
 end
 
 function _py_operation(c::_PyContext, functions, path, method, op)
@@ -520,13 +526,24 @@ function _py_operation(c::_PyContext, functions, path, method, op)
                                 location == "path" ? "Path" : "Query", required, hint))
     end
     body = _pyget(op, "requestBody")
+    form_arrays = nothing
     if body !== nothing
         required = _pyget(body, "required", false)
         required isa Bool || throw(ArgumentError(
             "python_service: the `required` of requestBody for $name must be true or false"))
-        for (media, content) in _pyentries(_pyget(body, "content"))
+        contents = _pyget(body, "content")
+        json = _pyget(contents, "application/json")
+        form = _pyget(contents, "application/x-www-form-urlencoded")
+        dual = json !== nothing && form !== nothing
+        if dual
+            _pyget(json, "schema") == _pyget(form, "schema") || throw(ArgumentError(
+                "python_service: JSON and form alternatives must describe the same object"))
+            form_arrays = String[]
+        end
+        for (media, content) in _pyentries(contents)
             schema = _pyget(content, "schema")
             if media == "application/json"
+                dual && continue
                 # One JSON object: the endpoint's `request` parameter.
                 pname, alias = _py_member_name!(taken, "request")
                 push!(params, _PyParam(pname, alias, "Body", _py_type(c, schema, hint * "Request"),
@@ -540,7 +557,7 @@ function _py_operation(c::_PyContext, functions, path, method, op)
             # validates its fields together. Keep the backend's flat keywords.
             model = _py_class!(c, _py_class_name!(c.taken, hint * "Form"), schema; form=true)
             T = _pyunion([_pyname(model.name), _pyname("None")])
-            push!(params, _PyParam("_form", nothing, "Form", T, required ? nothing : "None",
+            push!(params, _PyParam("_form", nothing, dual ? "Body" : "Form", T, required ? nothing : "None",
                                    _pyget(body, "description")))
             properties = _pyget(schema, "properties")
             for f in model.fields
@@ -553,6 +570,8 @@ function _py_operation(c::_PyContext, functions, path, method, op)
                 end
                 param = _PyParam(key, alias, "Form", f.type, default, f.description)
                 push!(form_fields, param => f.name)
+                isarray(t) = t.head == "list" || (t.union && any(isarray, t.args))
+                dual && isarray(f.type) && push!(form_arrays, wire)
             end
         end
     end
@@ -562,7 +581,7 @@ function _py_operation(c::_PyContext, functions, path, method, op)
     returns = json === nothing ? _pyname("Any") :
         _py_type(c, _pyget(json, "schema"), hint * "Response")
     _PyOperation(path, method, _pyget(op, "operationId"), name, _pyget(op, "summary"),
-                 _pyget(op, "description"), _pyget(ok, "description"), params, form_fields, returns)
+                 _pyget(op, "description"), _pyget(ok, "description"), params, form_fields, returns, form_arrays)
 end
 
 # --- The files ---
@@ -724,6 +743,7 @@ end
 
 function _py_annotated(p::_PyParam)
     args = Pair{String,Any}[]
+    p.embed && push!(args, "embed" => "True")
     p.alias === nothing || push!(args, "alias" => _PyStr(p.alias))
     p.description === nothing || push!(args, "description" => _PyStr(p.description))
     _PyType("Annotated", Any[_py_input_type(p), _PyCall(p.marker, args)], false)
@@ -733,7 +753,63 @@ _py_endpoint_params(op) = op.params
 _py_backend_params(op) = [filter(p -> p.marker != "Form", op.params); first.(op.form_fields)]
 _py_operation_types(ops, params) = [t for op in ops for t in [op.returns; [p.type for p in params(op)]]]
 
+# FastAPI's documented APIRoute hook normalizes the alternate encoding before
+# its usual Body validation. JSON and form inputs share the backend keywords.
+const _PY_JSON_FORM_ROUTE = """
+class JsonFormRoute(APIRoute):
+    \"\"\"Validate JSON and URL-encoded alternatives with one body schema.\"\"\"
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+        if self.operation_id not in FORM_ARRAYS:
+            return original
+        schema = get_openapi(title=\"\", version=\"\", routes=[self])
+        method = next(iter(self.methods)).lower()
+        body = schema[\"paths\"][self.path_format][method][\"requestBody\"]
+        self.openapi_extra = {\"requestBody\": {\"content\": {
+            \"application/x-www-form-urlencoded\":
+                body[\"content\"][\"application/json\"],
+        }}}
+
+        async def route(request):
+            media = request.headers.get(\"content-type\", \"\")
+            if media.split(\";\", 1)[0].strip().lower() != (
+                \"application/x-www-form-urlencoded\"
+            ):
+                return await original(request)
+            form = await request.form()
+            arrays = FORM_ARRAYS[self.operation_id]
+            values = {
+                key: form.getlist(key) if key in arrays else form[key]
+                for key in form
+            }
+            data = json.dumps(values).encode(\"utf-8\")
+            headers = [
+                (key, value) for key, value in request.scope[\"headers\"]
+                if key.lower() not in (b\"content-type\", b\"content-length\")
+            ]
+            headers += [
+                (b\"content-type\", b\"application/json\"),
+                (b\"content-length\", str(len(data)).encode(\"ascii\")),
+            ]
+            scope = {**request.scope, \"headers\": headers}
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if sent:
+                    return await request.receive()
+                sent = True
+                return {\"type\": \"http.request\", \"body\": data,
+                        \"more_body\": False}
+
+            return await original(Request(scope, receive))
+
+        return route
+"""
+
 function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
+    dual = any(op -> op.form_arrays !== nothing, ops)
     names = _py_type_names(_py_operation_types(ops, _py_endpoint_params))
     push!(names, "Any")
     any(_py_omittable, (p for op in ops for p in op.params)) && push!(names, "_Omitted")
@@ -745,10 +821,21 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     push!(lines, "")
     append!(lines, _py_import_lines("fastapi", union(Set(["FastAPI", "Request"]), markers)))
     push!(lines, "from fastapi.responses import JSONResponse", "from pydantic import BaseModel", "")
+    if dual
+        append!(lines, ["from fastapi.openapi.utils import get_openapi", "from fastapi.routing import APIRoute", ""])
+    end
     append!(lines, _py_import_lines(".backend", ["Backend", "CallerFault", "load_backend"]))
     append!(lines, _py_import_lines(".models", _py_model_names(names)))
     url(u) = u === nothing ? "None" : _py_literal(u)
     push!(lines, "", "OPENAPI_URL = " * url(openapi_url), "DOCS_URL = " * url(docs_url), "", "")
+    if dual
+        arrays = Dict(op.operation_id => op.form_arrays for op in ops if op.form_arrays !== nothing)
+        push!(lines, "FORM_ARRAYS = ")
+        _py_append!(lines, _PyCall("json.loads", Pair{String,Any}["" => _PyStr(JSON.json(arrays))]), 0)
+        append!(lines, ["", ""])
+        append!(lines, split(chomp(_PY_JSON_FORM_ROUTE), '\n'))
+        append!(lines, ["", ""])
+    end
     push!(lines, "def document() -> dict[str, Any]:")
     append!(lines, _py_docstring("The OpenAPI document the service was generated from.", 4))
     push!(lines, "    text = resources.files(__package__).joinpath(\"openapi.json\")",
@@ -787,6 +874,7 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     _py_append!(lines, _PyCall("_Service", Pair{String,Any}[
         "title" => _PyStr(title), "version" => _PyStr(version),
         "openapi_url" => "OPENAPI_URL", "docs_url" => "DOCS_URL", "redoc_url" => "None"]), 4)
+    dual && push!(lines, "    app.router.route_class = JsonFormRoute")
     append!(lines, [
         "",
         "    @app.exception_handler(CallerFault)",
@@ -1049,12 +1137,12 @@ _toml_string(s) = "\"" * _py_escape(s) * "\""
 _py_minimum_python(models) = any(m.kind == "stan" for (_, m) in models) ? "3.12" : "3.11"
 
 function _py_pyproject(package, distribution, title, version, license, forms, models)
-    dependencies = ["fastapi>=0.165.0", "pydantic>=2.9.0", "uvicorn>=0.30"]
-    forms && push!(dependencies, "python-multipart>=0.0.9")
+    dependencies = ["fastapi>=0.165.0", "pydantic>=2.14.4", "uvicorn>=0.55.0"]
+    forms && push!(dependencies, "python-multipart>=0.0.34")
     kinds = Set(m.kind for (_, m) in models)
     "stan" in kinds && append!(dependencies, ["bridgestan==" * _PY_BRIDGESTAN_VERSION,
-                                              "nutpie[stan]==" * _PY_NUTPIE_VERSION, "numpy>=1.26"])
-    "jax" in kinds && append!(dependencies, ["jax>=0.4.30", "numpy>=1.26", "numpyro>=0.15", "scipy>=1.11"])
+                                              "nutpie[stan]==" * _PY_NUTPIE_VERSION, "numpy>=2.5.5"])
+    "jax" in kinds && append!(dependencies, ["jax>=0.12.1", "numpy>=2.5.5", "numpyro>=0.22.0", "scipy>=1.18.1"])
     unique!(dependencies)
     subpackages = isempty(models) ? String[] :
         [package * ".runtime"; [package * ".runtime." * name for (name, _) in models]]
@@ -1063,7 +1151,7 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
         "# Generated by PythonServices.python_service; regenerate it instead of editing.",
         "",
         "[build-system]",
-        "requires = [\"setuptools>=77\"]",
+        "requires = [\"setuptools>=84.2.1\"]",
         "build-backend = \"setuptools.build_meta\"",
         "",
         "[project]",
@@ -1080,7 +1168,7 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
         "]",
         "",
         "[project.optional-dependencies]",
-        "test = [\"httpx>=0.27\", \"pycodestyle>=2.11\", \"pytest>=8\"]",
+        "test = [\"httpx2>=2.17.0\", \"pycodestyle>=2.15.0\", \"pytest>=9.2.0\"]",
         "",
         "[tool.setuptools]",
         "packages = [" * join(_toml_string.([package; subpackages]), ", ") * "]",
@@ -1241,7 +1329,7 @@ end
 
 """
     python_service(document, dir; package, copyright,
-                   license="GPL-3.0-or-later", python="3.12",
+                   license="GPL-3.0-or-later", python="3.14",
                    openapi_url, docs_url, models=(;), reference_draws=2)
     python_service(AppType, dir; title="", version="1.0.0",
                    description=nothing, servers=[], kwargs...)
@@ -1279,7 +1367,7 @@ the copyright holder, for example `"2026 Jane Doe"`. Returns the written paths.
 """
 function python_service(document::Union{AbstractDict,NamedTuple}, dir::AbstractString; package::AbstractString,
         copyright::AbstractString, license::AbstractString="GPL-3.0-or-later",
-        python::AbstractString="3.12",
+        python::AbstractString="3.14",
         openapi_url=(_pyget(_pyget(document, "paths"), "/openapi.json") !== nothing ? nothing : "/openapi.json"),
         docs_url=(_pyget(_pyget(document, "paths"), "/docs") !== nothing ? nothing : "/docs"),
         models=(;), reference_draws::Integer=2)
@@ -1321,7 +1409,8 @@ function python_service(document::Union{AbstractDict,NamedTuple}, dir::AbstractS
     header = _py_header(license, copyright)
     name = doc["info"]["title"]
     version = doc["info"]["version"]
-    forms = any(p -> p.marker == "Form", (p for op in ops for p in op.params))
+    forms = any(op -> op.form_arrays !== nothing, ops) ||
+        any(p -> p.marker == "Form", (p for op in ops for p in op.params))
     model_calls = Dict{String,Tuple{String,String}}()
     for (model, m) in specs, method in _py_model_methods(m)
         op = only(o for o in ops if o.operation_id == model * "_" * method)
