@@ -1,0 +1,101 @@
+using TestItemRunner
+
+@testitem "Request names cannot shadow generated Python bindings" setup=[PythonServiceFixtures] tags=[:unit] begin
+    using PythonServices
+    python = service_python()
+    if python === nothing
+        @test_skip "Set PYTHONSERVICES_TEST_PYTHON to Python with the test requirements installed"
+    else
+        for wire in ("self", "backend", "unimplemented")
+            # The suffixed wire name is also present, so escaping the reserved
+            # name must still preserve both values independently.
+            names = [wire, wire * "_"]
+            schema = Dict("type" => "string")
+            response = Dict("200" => Dict("description" => "Echoed values", "content" =>
+                Dict("application/json" => Dict("schema" =>
+                    Dict("type" => "array", "items" => schema)))))
+            parameters(location) = [Dict("name" => n, "in" => location,
+                "required" => true, "schema" => schema) for n in names]
+            document = Dict("openapi" => "3.1.0", "info" => Dict("title" => "Names", "version" => "1.0.0"),
+                "paths" => Dict(
+                    "/query" => Dict("get" => Dict("operationId" => "query", "parameters" => parameters("query"),
+                        "responses" => response)),
+                    "/path/{" * names[1] * "}/{" * names[2] * "}" =>
+                        Dict("get" => Dict("operationId" => "path", "parameters" => parameters("path"),
+                            "responses" => response)),
+                    "/form" => Dict("post" => Dict("operationId" => "form", "responses" => response,
+                        "requestBody" => Dict("required" => true, "content" =>
+                            Dict("application/x-www-form-urlencoded" => Dict("schema" =>
+                                Dict("type" => "object", "properties" => Dict(n => schema for n in names),
+                                    "required" => names))))))))
+            before = deepcopy(document)
+            dir = mktempdir()
+            python_service(document, dir; package="names_service", copyright="2026 Test Holder")
+            @test document == before
+            write(joinpath(dir, "tests", "test_names.py"), """
+                import inspect
+
+                import pytest
+                from fastapi.testclient import TestClient
+
+                from names_service.app import create_app
+                from names_service.backend import Backend, CallerFault
+
+                WIRE = "$wire"
+                FIRST = WIRE + "_"
+                SECOND = WIRE + "__2"
+
+
+                class EchoBackend(Backend):
+                    def query(self, **values):
+                        if values[FIRST] == "fault":
+                            raise CallerFault(409, "caller fault")
+                        return [values[FIRST], values[SECOND]]
+
+                    path = query
+                    form = query
+
+
+                def send(client, operation, first="one"):
+                    values = {WIRE: first, WIRE + "_": "two"}
+                    if operation == "query":
+                        return client.get("/query", params=values)
+                    if operation == "path":
+                        return client.get(f"/path/{first}/two")
+                    return client.post("/form", data=values)
+
+
+                @pytest.mark.parametrize("operation", ["query", "path", "form"])
+                def test_signature_and_aliases(operation):
+                    method = getattr(Backend, operation)
+                    parameters = inspect.signature(method).parameters
+                    assert list(parameters) == ["self", FIRST, SECOND]
+                    assert parameters[FIRST].kind is inspect.Parameter.KEYWORD_ONLY
+                    response = send(TestClient(create_app(EchoBackend())), operation)
+                    assert response.status_code == 200, response.text
+                    assert response.json() == ["one", "two"]
+
+
+                @pytest.mark.parametrize("operation", ["query", "path", "form"])
+                def test_default_backend_still_answers_501(operation):
+                    response = send(TestClient(create_app(Backend())), operation)
+                    assert response.status_code == 501, response.text
+                    assert "does not implement" in response.json()["detail"]
+
+
+                def test_errors_keep_their_contract():
+                    client = TestClient(create_app(EchoBackend()))
+                    response = send(client, "query", "fault")
+                    assert response.status_code == 409
+                    assert response.json() == {"detail": "caller fault"}
+                    assert client.get("/query").status_code == 422
+                """)
+            result = run_python(python, dir, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests")
+            @test result.ok
+            result.ok || println("wire=$wire\n", result.output)
+            style = run_python(python, dir, "-m", "pycodestyle", "names_service")
+            @test style.ok
+            style.ok || println(style.output)
+        end
+    end
+end

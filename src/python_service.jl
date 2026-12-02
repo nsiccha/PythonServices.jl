@@ -35,6 +35,10 @@ const _PY_MODULE_NAMES = Set(["Any", "Annotated", "BaseModel", "ConfigDict", "Fi
 const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
     "caller_fault", "unimplemented"])
 
+# Bindings used inside generated endpoint and backend method bodies. Keep
+# request values distinct from them, retaining their wire names as aliases.
+const _PY_PARAM_LOCALS = Set(["self", "backend", "unimplemented"])
+
 const _PY_METHOD_ORDER = ("get", "post", "put", "patch", "delete")
 
 # Where each name of a type expression is imported from.
@@ -467,7 +471,7 @@ struct _PyOperation
 end
 
 function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint)
-    name, alias = _py_member_name!(taken, wire)
+    name, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
     T = _py_type(c, schema, hint * _py_capwords(wire))
     default = _pyget(schema, "default")
     source = if required

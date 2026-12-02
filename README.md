@@ -39,6 +39,8 @@ uvicorn my_service.app:create_app --factory
 
 Generated Python uses at most 79 columns. The default output license is GPL-3.0-or-later; `license="GPL-3.0-only"` and `license="MIT"` are also supported. The Julia package itself is MIT-licensed.
 
+Request parameter names that collide with generated bindings (`self`, `backend`, and `unimplemented`) gain a trailing underscore in Python, with a numeric suffix if needed for uniqueness. Their query, path, and form names stay unchanged. This correction requires PythonServices 0.1.1 or later.
+
 ## Statistical models
 
 Pass `models=(; name=model, ...)` to add `/models/<name>/fit`, `/predict`, and `/log_likelihood` for the operations each model supports. Requests carry data and draws; the service keeps no fitted state. Custom backend methods can call `self.models.<name>`.
