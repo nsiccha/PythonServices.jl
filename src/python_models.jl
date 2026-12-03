@@ -167,7 +167,7 @@ function _py_runtime_init(header, package, models, kinds)
         `load_models()` returns the one shared instance. `python -m
         $package.runtime` prepares every model ahead of use (compiles each
         Stan program), as the Dockerfile does.""", 0)]
-    push!(lines, "", "import functools", "from pathlib import Path", "", "HERE = Path(__file__).parent",
+    push!(lines, "", "import threading", "from pathlib import Path", "", "HERE = Path(__file__).parent",
           "", "", "class Models:")
     append!(lines, _py_docstring("The models of the service.", 4))
     push!(lines, "", "    def __init__(self) -> None:")
@@ -182,9 +182,13 @@ function _py_runtime_init(header, package, models, kinds)
     push!(lines, "", "    def all(self) -> list:")
     append!(lines, _py_docstring("Every model.", 8))
     push!(lines, "        return [" * join(["self." * name for (name, _) in models], ", ") * "]")
-    push!(lines, "", "", "@functools.cache", "def load_models() -> Models:")
+    # Uppercase globals cannot collide with lowercase model submodules.
+    push!(lines, "", "", "_MODELS: Models | None = None", "_MODELS_LOCK = threading.Lock()",
+          "", "", "def load_models() -> Models:")
     append!(lines, _py_docstring("The models of the service, shared by every backend.", 4))
-    push!(lines, "    return Models()")
+    append!(lines, ["    global _MODELS", "    with _MODELS_LOCK:",
+                    "        if _MODELS is None:", "            _MODELS = Models()",
+                    "        return _MODELS"])
 end
 
 _py_runtime_main(header) = [header; ""; _py_docstring("Prepare every model ahead of use.", 0);
@@ -353,6 +357,8 @@ class StanModel:
         outputs = self.outputs(generative)
         found: dict[str, list] = {name: [] for name in outputs}
         count = len(draws[self.parameters[0]])
+        if any(len(draws[name]) != count for name in self.parameters):
+            raise ValueError("draw columns must have the same length")
         if count == 0:
             return found
         model = self.instance(self.data(data))
@@ -555,6 +561,9 @@ class JaxModel:
         self, data: dict[str, Any], draws: dict[str, list]
     ) -> dict[str, list]:
         \"\"\"The log likelihood at each of `draws`.\"\"\"
+        count = len(draws["unconstrained"])
+        if any(len(column) != count for column in draws.values()):
+            raise ValueError("draw columns must have the same length")
         module = self.module
         prepared = self.data(data)
         unconstrained = jnp.asarray(draws["unconstrained"], dtype=jnp.float64)
