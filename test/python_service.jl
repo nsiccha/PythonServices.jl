@@ -46,7 +46,7 @@ using TestItemRunner
     @test contains(models, "    counts: dict[str, int]\n")
     @test contains(models, "    anything: Any\n")
     @test contains(models, "    children: list[PSNode]\n")
-    @test contains(models, "class NoteResponse(BaseModel):\n    level: int\n    saved: bool\n")
+    @test contains(models, "class NoteResponse(BaseModel):\n    model_config = ConfigDict(extra=\"allow\")\n\n    level: int\n    saved: bool\n")
 
     # Endpoints: the mounts' document and Swagger page are FastAPI's own, an
     # untyped route answers any JSON, parameters keep their place and
@@ -54,7 +54,7 @@ using TestItemRunner
     app = read_file("ps_service", "app.py")
     @test contains(app, "OPENAPI_URL = \"/openapi\"\nDOCS_URL = \"/docs\"\n")
     @test !contains(app, "operation_id=\"docs\"") && !contains(app, "operation_id=\"openapi\"")
-    @test contains(app, "    def index() -> Any:\n        return _response_value(backend.index())\n")
+    @test contains(app, "    def index() -> None:\n        backend.index()\n        return None\n")
     @test contains(app, "        kenn: Annotated[str, Path(description=\"the probe's id\")],\n")
     @test contains(app, "        k: Annotated[float, Query(description=\"threshold multiple\")] = 3.0,\n")
     @test contains(app, "        _form: Annotated[NoteForm | None, Form()] = None,\n")
