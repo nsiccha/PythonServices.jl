@@ -937,7 +937,8 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     append!(lines, _py_type_imports(names))
     push!(lines, "")
     append!(lines, _py_import_lines("fastapi", union(Set(["FastAPI", "Request"]), markers)))
-    push!(lines, "from fastapi.responses import JSONResponse, Response", "from pydantic import BaseModel", "")
+    push!(lines, "from fastapi.responses import JSONResponse, Response",
+          "from pydantic import BaseModel", "")
     if dual
         append!(lines, ["from fastapi.openapi.utils import get_openapi", "from fastapi.routing import APIRoute", ""])
     end

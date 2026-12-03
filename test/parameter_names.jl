@@ -127,7 +127,7 @@ end
         @test_skip "Set PYTHONSERVICES_TEST_PYTHON to the service test environment"
     else
         ids = ["document", "load_backend", "dict", "models", "__init__", "Widget",
-               "NotImplementedError", "OPENAPI_URL", "DOCS_URL"]
+               "NotImplementedError", "OPENAPI_URL", "DOCS_URL", "_response_value"]
         string_schema = Dict("type" => "string")
         properties = Dict{String,Any}(name => string_schema for name in
             ["Field", "Field_", "ConfigDict", "date", "str", "int", "model_dump"])
