@@ -38,7 +38,12 @@ if integrations
     end
 end
 Pkg.activate(environment)
-Pkg.develop(specs)
-Pkg.add(["Test", "TestItemRunner", "JSON", "Dates", "TOML"])
+withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
+    Pkg.develop(specs)
+    Pkg.add(["Test", "TestItemRunner", "JSON", "Dates", "TOML"])
+    # Reused environments must refresh indirect registered dependencies too.
+    # The developed checkouts retain the exact source revisions above.
+    Pkg.update(; mode=Pkg.PKGMODE_MANIFEST)
+end
 # Pkg honors JULIA_PKG_PRECOMPILE_AUTO=0 for dependency-only preparation.
 Pkg.instantiate()
