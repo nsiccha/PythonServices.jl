@@ -151,10 +151,10 @@ end
 function _py_model_call(model, method)
     data = "request.data.model_dump(by_alias=True)"
     draws = "request.draws.model_dump(by_alias=True)"
-    args = method == "fit" ? Pair{String,Any}["" => data, "chains" => "request.chains",
-            "samples" => "request.samples", "warmup" => "request.warmup", "seed" => "request.seed"] :
-        method == "predict" ? Pair{String,Any}["" => data, "" => draws, "seed" => "request.seed"] :
-        Pair{String,Any}["" => data, "" => draws]
+    args = method == "fit" ? Any[data, _PyKw("chains", "request.chains"),
+            _PyKw("samples", "request.samples"), _PyKw("warmup", "request.warmup"), _PyKw("seed", "request.seed")] :
+        method == "predict" ? Any[data, draws, _PyKw("seed", "request.seed")] :
+        Any[data, draws]
     _PyCall("self.models." * model * "." * method, args)
 end
 

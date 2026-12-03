@@ -103,10 +103,10 @@ function _pyunion(alternatives)
     length(flat) == 1 ? only(flat) : _PyType("|", flat, true)
 end
 
-# A call `head(args…)`; an argument with an empty key is positional.
+# A call `head(args…)`; arguments are expressions, with `_PyKw` for keywords.
 struct _PyCall
     head::String
-    args::Vector{Pair{String,Any}}
+    args::Vector{Any}
 end
 
 # A list value, using the same wrapping rules as calls and type arguments.
@@ -114,7 +114,7 @@ struct _PyList
     items::Vector{Any}
 end
 
-# A keyword argument inside a broken call.
+# A keyword argument in a call, for both inline and wrapped rendering.
 struct _PyKw
     key::String
     value::Any
@@ -190,9 +190,8 @@ function _py_one(x::_PyType)
     x.union && return join(map(_py_one, x.args), " | ")
     isempty(x.args) ? x.head : x.head * "[" * join(map(_py_one, x.args), ", ") * "]"
 end
-_py_one(x::_PyCall) = x.head * "(" * join(map(_py_one, _py_call_items(x)), ", ") * ")"
+_py_one(x::_PyCall) = x.head * "(" * join(map(_py_one, x.args), ", ") * ")"
 _py_one(x::_PyList) = "[" * join(map(_py_one, x.items), ", ") * "]"
-_py_call_items(x::_PyCall) = Any[isempty(k) ? v : _PyKw(k, v) for (k, v) in x.args]
 
 # `x` as source lines: the first continues a line with `avail` characters left
 # (`tail` more follow `x` on its last line); later lines carry their own
@@ -222,7 +221,7 @@ function _py_break(x::_PyType, indent, tail)
     x.union ? _py_block("(", ")", x.args, indent; separator="| ") :
               _py_block(x.head * "[", "]", x.args, indent)
 end
-_py_break(x::_PyCall, indent, tail) = _py_block(x.head * "(", ")", _py_call_items(x), indent)
+_py_break(x::_PyCall, indent, tail) = _py_block(x.head * "(", ")", x.args, indent)
 _py_break(x::_PyList, indent, tail) = _py_block("[", "]", x.items, indent)
 
 function _py_block(open, close, items, indent; separator="")
@@ -429,14 +428,14 @@ function _py_type(c::_PyContext, schema, hint::AbstractString)
     _py_check_schema(schema, hint)
     T = _py_schema_type(c, schema, hint)
     _pyget(schema, "nullable", false) === true && (T = _pyunion([T, _pyname("None")]))
-    args = Pair{String,Any}[]
+    args = Any[]
     for (wire, keyword) in (("minimum", "ge"), ("maximum", "le"),
             ("exclusiveMinimum", "gt"), ("exclusiveMaximum", "lt"),
             ("multipleOf", "multiple_of"), ("minLength", "min_length"),
             ("maxLength", "max_length"), ("pattern", "pattern"),
             ("minItems", "min_length"), ("maxItems", "max_length"))
         value = _pyget(schema, wire)
-        value === nothing || push!(args, keyword => _py_value(value))
+        value === nothing || push!(args, _PyKw(keyword, _py_value(value)))
     end
     isempty(args) ? T : _PyType("Annotated", Any[T, _PyCall("Field", args)], false)
 end
@@ -724,9 +723,10 @@ function _py_names!(acc, t::_PyType)
 end
 function _py_names!(acc, t::_PyCall)
     t.head == "Field" && push!(acc, "Field")
-    foreach(a -> _py_names!(acc, last(a)), t.args)
+    foreach(a -> _py_names!(acc, a), t.args)
     acc
 end
+_py_names!(acc, t::_PyKw) = _py_names!(acc, t.value)
 
 function _py_import_lines(_from::AbstractString, names)
     isempty(names) && return String[]
@@ -804,8 +804,8 @@ function _py_models_file(c::_PyContext, header, title, ops)
         cls.description === nothing || append!(body, _py_docstring(cls.description, 4))
         if cls.root === nothing
             isempty(body) || push!(body, "")
-            config = Pair{String,Any}["extra" => _PyStr(cls.extra === nothing ? "forbid" : "allow")]
-            any(f -> f.alias !== nothing, cls.fields) && push!(config, "populate_by_name" => "True")
+            config = Any[_PyKw("extra", _PyStr(cls.extra === nothing ? "forbid" : "allow"))]
+            any(f -> f.alias !== nothing, cls.fields) && push!(config, _PyKw("populate_by_name", "True"))
             push!(body, "    model_config = ")
             _py_append!(body, _PyCall("ConfigDict", config), 4)
             if cls.extra !== nothing && cls.extra.head != "Any"
@@ -827,10 +827,10 @@ function _py_models_file(c::_PyContext, header, title, ops)
 end
 
 function _py_field_lines(f::_PyField)
-    args = Pair{String,Any}[]
-    f.required || push!(args, "default" => f.default)
-    f.alias === nothing || push!(args, "alias" => _PyStr(f.alias))
-    f.description === nothing || push!(args, "description" => _PyStr(f.description))
+    args = Any[]
+    f.required || push!(args, _PyKw("default", f.default))
+    f.alias === nothing || push!(args, _PyKw("alias", _PyStr(f.alias)))
+    f.description === nothing || push!(args, _PyKw("description", _PyStr(f.description)))
     lines = ["    " * f.name * ": "]
     isempty(args) && return _py_append!(lines, f.type, 4)
     _py_append!(lines, _py_input_type(f), 4; tail=length(" = Field("))
@@ -865,11 +865,11 @@ function _py_def_lines(name, params, returns, indent; method=false)
 end
 
 function _py_annotated(p::_PyParam)
-    args = Pair{String,Any}[]
-    p.marker == "Header" && push!(args, "convert_underscores" => "False")
-    p.embed && push!(args, "embed" => "True")
-    p.alias === nothing || push!(args, "alias" => _PyStr(p.alias))
-    p.description === nothing || push!(args, "description" => _PyStr(p.description))
+    args = Any[]
+    p.marker == "Header" && push!(args, _PyKw("convert_underscores", "False"))
+    p.embed && push!(args, _PyKw("embed", "True"))
+    p.alias === nothing || push!(args, _PyKw("alias", _PyStr(p.alias)))
+    p.description === nothing || push!(args, _PyKw("description", _PyStr(p.description)))
     _PyType("Annotated", Any[_py_input_type(p), _PyCall(p.marker, args)], false)
 end
 
@@ -956,7 +956,7 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     if dual
         arrays = Dict(op.operation_id => op.form_arrays for op in ops if op.form_arrays !== nothing)
         push!(lines, "FORM_ARRAYS = ")
-        _py_append!(lines, _PyCall("json.loads", Pair{String,Any}["" => _PyStr(JSON.json(arrays))]), 0)
+        _py_append!(lines, _PyCall("json.loads", Any[_PyStr(JSON.json(arrays))]), 0)
         append!(lines, ["", ""])
         append!(lines, split(chomp(_PY_JSON_FORM_ROUTE), '\n'))
         append!(lines, ["", ""])
@@ -996,9 +996,9 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         "",
         "    app = ",
     ])
-    _py_append!(lines, _PyCall("_Service", Pair{String,Any}[
-        "title" => _PyStr(title), "version" => _PyStr(version),
-        "openapi_url" => "OPENAPI_URL", "docs_url" => "DOCS_URL", "redoc_url" => "None"]), 4)
+    _py_append!(lines, _PyCall("_Service", Any[
+        _PyKw("title", _PyStr(title)), _PyKw("version", _PyStr(version)),
+        _PyKw("openapi_url", "OPENAPI_URL"), _PyKw("docs_url", "DOCS_URL"), _PyKw("redoc_url", "None")]), 4)
     dual && push!(lines, "    app.router.route_class = JsonFormRoute")
     append!(lines, [
         "",
@@ -1015,34 +1015,34 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         "        return JSONResponse({\"detail\": str(error)}, 501)",
         ])
     for op in ops
-        args = Pair{String,Any}["" => _PyStr(op.path), "operation_id" => _PyStr(op.operation_id)]
-        op.status == 200 || push!(args, "status_code" => string(op.status))
+        args = Any[_PyStr(op.path), _PyKw("operation_id", _PyStr(op.operation_id))]
+        op.status == 200 || push!(args, _PyKw("status_code", string(op.status)))
         if !op.response_body
-            push!(args, "response_class" => "Response", "response_model" => "None")
+            push!(args, _PyKw("response_class", "Response"), _PyKw("response_model", "None"))
         else
-            push!(args, "response_model_exclude_unset" => "True")
+            push!(args, _PyKw("response_model_exclude_unset", "True"))
         end
-        op.summary === nothing || push!(args, "summary" => _PyStr(op.summary))
-        op.description === nothing || push!(args, "description" => _PyStr(op.description))
+        op.summary === nothing || push!(args, _PyKw("summary", _PyStr(op.summary)))
+        op.description === nothing || push!(args, _PyKw("description", _PyStr(op.description)))
         op.response_description === nothing ||
-            push!(args, "response_description" => _PyStr(op.response_description))
+            push!(args, _PyKw("response_description", _PyStr(op.response_description)))
         push!(lines, "", "    @")
         _py_append!(lines, _PyCall("app." * op.method, args), 4)
         append!(lines, _py_def_lines(op.name, [(p.name, _py_annotated(p), p.default) for p in op.params],
                                      op.returns, 4))
-        kwargs = Pair{String,Any}[p.name => p.name for p in op.params if p.marker != "Form"]
+        kwargs = Any[_PyKw(p.name, p.name) for p in op.params if p.marker != "Form"]
         for form in op.params
             form.marker == "Form" || continue
             required = form.default === nothing
             required && push!(lines, "        assert _form is not None")
             for (p, attr) in op.form_fields
                 value = required ? "_form." * attr : _PyFormValue(attr, p.default)
-                push!(kwargs, p.name => value)
+                push!(kwargs, _PyKw(p.name, value))
             end
         end
         call = _PyCall("backend." * op.name, kwargs)
         push!(lines, op.response_body ? "        return " : "        ")
-        value = op.response_body ? _PyCall("_response_value", Pair{String,Any}["" => call]) : call
+        value = op.response_body ? _PyCall("_response_value", Any[call]) : call
         _py_append!(lines, value, 8)
         op.response_body || push!(lines, "        return None")
     end
@@ -1103,7 +1103,7 @@ function _py_backend_file(ops, header, title, env, model_calls)
         call = get(model_calls, op.name, nothing)
         if call === nothing
             push!(lines, "        raise ")
-            _py_append!(lines, _PyCall("unimplemented", Pair{String,Any}["" => _PyStr(op.name)]), 8)
+            _py_append!(lines, _PyCall("unimplemented", Any[_PyStr(op.name)]), 8)
         else
             push!(lines, "        return ")
             _py_append!(lines, _py_model_call(call...), 8)
