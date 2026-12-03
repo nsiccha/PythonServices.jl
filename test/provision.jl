@@ -22,7 +22,7 @@ integrations && append!(sources, [
     ("Treebars.jl", "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"), # main; OrderedCollections 2
     ("ReactiveKernels.jl", "e507cb3542f4f04ace880926a24c82cb17e10a9d"), # main
     ("MutatingFunctions.jl", "78b9162896f1ad5cb88e7600cd99540cb2926a8f"), # main
-    ("StanBlocks.jl", "0b3c9b43c977add3e7de779fd3ca230f61432938"), # devibe
+    ("StanBlocks.jl", "23c9736920ef3a34f8731568ccc86ef0a4f2861b"), # devibe; OrderedCollections 2
 ])
 specs = [PackageSpec(path=dirname(@__DIR__))]
 for (repository, revision) in sources
