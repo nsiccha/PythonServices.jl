@@ -57,7 +57,7 @@ From PythonServices 0.1.4, an operation may accept both JSON and URL-encoded for
 Pass `models=(; name=model, ...)` to add `/models/<name>/fit`, `/predict`, and `/log_likelihood` for the operations each model supports. Requests carry data and draws; the service keeps no fitted state. Custom backend methods can call `self.models.<name>`.
 
 - Load StanBlocks for SLIC models, Stan models, or model descriptors. The generated service runs BridgeStan 2.9.0 and nutpie 0.16.11, requiring Python 3.12 or later. Predictions and log likelihoods recompute transformed parameters using the request's data.
-- Load ReactiveKernelsPPL for bound RKPPL models or structural plans. The generated service runs the emitted JAX module through NumPyro, exposing fitting and log likelihoods.
+- Load ReactiveKernelsPPL for bound RKPPL models or structural plans. The generated service runs the emitted JAX module through NumPyro, exposing fitting and log likelihoods. From PythonServices 0.1.2, fit initialization uses the module's `dimension(prepared)` API so parameter counts follow the request's data.
 
 By default, generation emits two reference draws and their Julia log likelihoods for the Python tests. For Stan this compiles the model with BridgeStan. `reference_draws=0` disables reference generation. The Dockerfile prepares model artifacts during its build.
 

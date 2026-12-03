@@ -9,6 +9,7 @@
 - Refresh the generated Python dependency floors to the current releases and use HTTPX2 for the test client. Ordinary services require Python 3.11 or later; model services require Python 3.12 or later. Generated Dockerfiles default to Python 3.14, the newest version with published nutpie wheels.
 - Update the optional Julia integration environment to the maintained package revisions, including ReactiveKernelsPPL's MutatingFunctions dependency. Keep Julia 1.10 coverage explicit and update the workflow actions. Model CI installs the shared model requirements file.
 - Provision plain and integration tests with the published PrecompileTools 1.4.0 compatibility extension for Julia 1.10/1.11. The `--core` provisioning mode supplies the plain CI job without optional model packages.
+- Initialize generated JAX fits from the emitted module's `dimension(prepared)` API so parameter counts follow each request's data. Static and data-dependent layouts use the same path, including multi-chain initialization.
 
 ## 0.1.3
 

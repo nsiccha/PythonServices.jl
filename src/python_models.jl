@@ -534,7 +534,8 @@ class JaxModel:
             chain_method="sequential",
             progress_bar=False,
         )
-        shape = (chains, module.DIMENSION) if chains > 1 else module.DIMENSION
+        dimension = module.dimension(prepared)
+        shape = (chains, dimension) if chains > 1 else dimension
         if seed is None:
             seed = secrets.randbits(31)
         mcmc.run(jax.random.PRNGKey(seed), init_params=jnp.zeros(shape))

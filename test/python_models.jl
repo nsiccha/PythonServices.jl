@@ -94,6 +94,10 @@ using TestItemRunner
             return {"x": np.asarray(x, dtype=np.float64), "y": np.asarray(y, dtype=np.float64)}
 
 
+        def dimension(prepared):
+            return DIMENSION
+
+
         def log_likelihood(unconstrained, x, y):
             alpha = unconstrained[0]
             sigma = jnp.exp(unconstrained[1])
