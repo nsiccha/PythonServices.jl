@@ -19,7 +19,7 @@ integrations && append!(sources, [
     ("HTMX.jl", "4b0605eacd7596c50bfc4349690e2503c9fa5189"), # dev; OrderedCollections 2
     ("DynamicObjects.jl", "1d4418c3e7b18074001fee8396797301dc3faa5c"), # pre-inference
     ("OutputSignatures.jl", "f971381f760e91986b3a728a719341e7e7761f55"),
-    ("Treebars.jl", "99497076ee5ab0adbc97b0447f380ccffe681540"), # main
+    ("Treebars.jl", "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"), # main; OrderedCollections 2
     ("ReactiveKernels.jl", "e507cb3542f4f04ace880926a24c82cb17e10a9d"), # main
     ("MutatingFunctions.jl", "78b9162896f1ad5cb88e7600cd99540cb2926a8f"), # main
     ("StanBlocks.jl", "0b3c9b43c977add3e7de779fd3ca230f61432938"), # devibe
