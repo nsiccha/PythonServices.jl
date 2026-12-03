@@ -100,6 +100,26 @@ using TestItemRunner
     end
 end
 
+@testitem "Model names cannot hide generated runtime modules or interfaces" tags=[:unit] begin
+    using PythonServices
+    import PythonServices: _PyModel, _PyModelVar
+    # Descriptors only: this test never loads or evaluates a numerical runtime.
+    model = _PyModel("stan", Pair{String,String}[], _PyModelVar[], _PyModelVar[],
+        0, _PyModelVar[], _PyModelVar[], false, nothing)
+    document = Dict("openapi" => "3.1.0", "info" => Dict("title" => "Names", "version" => "1"),
+        "paths" => Dict())
+    for name in ("all", "__init__", "__dict__", "__main__", "stan_model", "jax_model")
+        dir = mktempdir()
+        @test_throws r"model name .* conflicts with the generated" python_service(document, dir;
+            package="names_service", copyright="Test", models=Dict(name => model))
+        @test isempty(readdir(dir))
+    end
+    dir = mktempdir()
+    python_service(document, dir; package="names_service", copyright="Test",
+        models=Dict("stan_models" => model))
+    @test isfile(joinpath(dir, "names_service", "runtime", "stan_models", "__init__.py"))
+end
+
 @testitem "Operation and field names preserve generated helpers and schema references" setup=[PythonServiceFixtures] tags=[:unit] begin
     using PythonServices
     python = service_python()

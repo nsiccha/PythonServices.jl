@@ -1535,6 +1535,8 @@ function python_service(document::Union{AbstractDict,NamedTuple}, dir::AbstractS
             "python_service: a model name must be a lowercase Python identifier, not \"$name\""))
         (name == "all" || (startswith(name, "__") && endswith(name, "__"))) &&
             throw(ArgumentError("python_service: model name $name conflicts with the generated Models interface"))
+        name in ("stan_model", "jax_model") && throw(ArgumentError(
+            "python_service: model name $name conflicts with the generated runtime modules"))
         push!(specs, name => _py_model(model, name; reference_draws))
     end
     sort!(specs; by=first)
