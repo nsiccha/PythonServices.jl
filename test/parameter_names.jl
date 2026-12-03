@@ -99,3 +99,78 @@ using TestItemRunner
         end
     end
 end
+
+@testitem "Operation and field names preserve generated helpers and schema references" setup=[PythonServiceFixtures] tags=[:unit] begin
+    using PythonServices
+    python = service_python()
+    if python === nothing
+        @test_skip "Set PYTHONSERVICES_TEST_PYTHON to the service test environment"
+    else
+        ids = ["document", "load_backend", "dict", "models", "__init__", "Widget",
+               "NotImplementedError", "OPENAPI_URL", "DOCS_URL"]
+        string_schema = Dict("type" => "string")
+        properties = Dict{String,Any}(name => string_schema for name in
+            ["Field", "Field_", "ConfigDict", "date", "str", "int", "model_dump"])
+        properties["Widget"] = Dict("\$ref" => "#/components/schemas/Widget")
+        properties["z_number"] = Dict("type" => "integer", "default" => 1)
+        response = Dict("200" => Dict("description" => "Success", "content" =>
+            Dict("application/json" => Dict("schema" =>
+                Dict("\$ref" => "#/components/schemas/Collision")))))
+        paths = Dict("/" * string(i) => Dict("get" =>
+            Dict("operationId" => id, "responses" => response)) for (i, id) in enumerate(ids))
+        document = Dict("openapi" => "3.1.0", "info" => Dict("title" => "Names", "version" => "1.0.0"),
+            "paths" => paths, "components" => Dict("schemas" => Dict(
+                "Collision" => Dict("type" => "object", "properties" => properties, "additionalProperties" => false),
+                "Widget" => Dict("type" => "object", "properties" => Dict("value" => string_schema),
+                    "required" => ["value"], "additionalProperties" => false))))
+        dir = mktempdir()
+        python_service(document, dir; package="names_service", copyright="2026 Test")
+        write(joinpath(dir, "tests", "test_helpers.py"), """
+            import pytest
+            from fastapi.routing import APIRoute
+            from fastapi.testclient import TestClient
+            from names_service.app import create_app
+            from names_service.backend import Backend
+            from names_service.models import Collision
+
+            PAYLOAD = {
+                "Field": "one", "Field_": "two", "ConfigDict": "config",
+                "date": "today", "str": "string", "int": "integer",
+                "model_dump": "method", "Widget": {"value": "nested"},
+                "z_number": 7,
+            }
+            ROUTES = [r for r in create_app().routes if isinstance(r, APIRoute)]
+
+
+            class Echo(Backend):
+                pass
+
+
+            for route in ROUTES:
+                setattr(Echo, route.name, lambda self: PAYLOAD.copy())
+
+
+            def test_field_aliases_and_named_reference():
+                parsed = Collision.model_validate(PAYLOAD)
+                assert parsed.model_dump(by_alias=True) == PAYLOAD
+                assert Collision.model_validate({}).model_dump(
+                    by_alias=True, exclude_unset=True) == {}
+
+
+            @pytest.mark.parametrize("route", ROUTES)
+            def test_helpers_survive_and_each_route_dispatches(route):
+                client = TestClient(create_app(Echo()))
+                result = client.get(route.path)
+                assert result.status_code == 200, result.text
+                assert result.json() == PAYLOAD
+                assert TestClient(create_app()).get(route.path).status_code == 501
+                assert route.operation_id in $(PythonServices._py_value(ids))
+            """)
+        result = run_python(python, dir, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests")
+        @test result.ok
+        result.ok || println(result.output)
+        style = run_python(python, dir, "-m", "pycodestyle", "names_service")
+        @test style.ok
+        style.ok || println(style.output)
+    end
+end

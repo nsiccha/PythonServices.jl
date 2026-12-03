@@ -34,7 +34,8 @@ const _PY_MODULE_NAMES = Set(["Any", "Annotated", "BaseModel", "RootModel", "Con
 
 # Locals of `create_app` an endpoint function must not shadow.
 const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
-    "caller_fault", "unimplemented", "document", "load_backend", "models", "_Service"])
+    "caller_fault", "unimplemented", "document", "load_backend", "models", "_Service",
+    "OPENAPI_URL", "DOCS_URL", "NotImplementedError"])
 
 # Bindings used inside generated endpoint and backend method bodies. Keep
 # request values distinct from them, retaining their wire names as aliases.
@@ -345,11 +346,12 @@ end
 # A Python name for a JSON field or parameter; `alias` is the wire name when
 # the two differ (a keyword, a non-ASCII or otherwise invalid identifier, or
 # a name pydantic reserves).
-function _py_member_name!(taken, wire::AbstractString; reserved=Set{String}())
+function _py_member_name!(taken, wire::AbstractString; reserved=Set{String}(), globals=Set{String}())
     base = replace(wire, r"[^A-Za-z0-9_]" => "_")
     base = lstrip(base, '_')
     (isempty(base) || isdigit(first(base))) && (base = "field_" * base)
-    (base in _PY_KEYWORDS || base in reserved || startswith(base, "model_")) && (base *= "_")
+    (base in _PY_KEYWORDS || base in reserved || base in globals ||
+        startswith(base, "model_")) && (base *= "_")
     name = _py_unique(base, taken)
     (name, name == wire ? nothing : String(wire))
 end
@@ -390,11 +392,19 @@ end
 struct _PyContext
     components::Any
     component_classes::Dict{String,String}
+    built_components::Set{String}
     classes::Vector{_PyClass}       # in dependency order
     taken::Set{String}
 end
-_PyContext(components) = _PyContext(components, Dict{String,String}(), _PyClass[],
-                                    Set{String}(_PY_MODULE_NAMES))
+function _PyContext(components)
+    taken = union(_PY_MODULE_NAMES, _PY_BUILTIN_TYPES)
+    names = Dict{String,String}()
+    # Allocate named schemas before operations and fields can hide their names.
+    for (key, _) in _pyentries(components)
+        names[key] = _py_class_name!(taken, key)
+    end
+    _PyContext(components, names, Set{String}(), _PyClass[], taken)
+end
 
 _py_type(c::_PyContext, schema::Bool, hint::AbstractString) = schema ? _pyname("Any") :
     throw(ArgumentError("python_service: false schemas are not supported ($hint)"))
@@ -479,12 +489,11 @@ function _py_component_class!(c::_PyContext, ref::AbstractString)
         throw(ArgumentError("python_service: cannot resolve the reference \"$ref\""))
     key = replace(ref[length(prefix) + 1:end], "~1" => "/", "~0" => "~")
     name = get(c.component_classes, key, nothing)
-    name === nothing || return name
-    name = _py_class_name!(c.taken, key)
-    # Named before it is built, so a recursive type refers to itself.
-    c.component_classes[key] = name
+    name === nothing && throw(ArgumentError("python_service: missing schema reference $ref"))
+    key in c.built_components && return name
+    # Mark before building, so a recursive type refers to its allocated name.
+    push!(c.built_components, key)
     schema = _pyget(c.components, key)
-    schema === nothing && throw(ArgumentError("python_service: missing schema reference $ref"))
     if schema isa Union{AbstractDict,NamedTuple} && _pyget(schema, "type") == "object" &&
             _pyget(schema, "nullable", false) !== true && _pyget(schema, "anyOf") === nothing &&
             _pyget(schema, "\$ref") === nothing && _pyget(schema, "enum") === nothing &&
@@ -504,17 +513,18 @@ function _py_class!(c::_PyContext, name::AbstractString, schema)
     _py_check_schema(schema, name)
     required = Set(String.(something(_pyget(schema, "required"), String[])))
     taken = Set{String}()
-    fields = map(_pyentries(_pyget(schema, "properties", Dict()))) do (wire, field)
-        pyname, alias = _py_member_name!(taken, wire; reserved=_PY_MODEL_ATTRIBUTES)
-        T = _py_type(c, field, name * _py_capwords(wire))
+    properties = _pyentries(_pyget(schema, "properties", Dict()))
+    types = [_py_type(c, field, name * _py_capwords(wire)) for (wire, field) in properties]
+    additional = _pyget(schema, "additionalProperties", true)
+    extra = additional === false ? nothing : _py_type(c, additional, name * "Extra")
+    fields = map(collect(zip(properties, types))) do ((wire, field), T)
+        pyname, alias = _py_member_name!(taken, wire; reserved=_PY_MODEL_ATTRIBUTES, globals=c.taken)
         isrequired = wire in required
         default = field isa Bool ? nothing : _pyget(field, "default")
         source = isrequired ? nothing : _py_value(default)
         description = field isa Bool ? nothing : _pyget(field, "description")
         _PyField(pyname, alias, T, isrequired, source, description)
     end
-    additional = _pyget(schema, "additionalProperties", true)
-    extra = additional === false ? nothing : _py_type(c, additional, name * "Extra")
     cls = _PyClass(name, _pyget(schema, "description"), fields, nothing, extra)
     push!(c.classes, cls)
     cls
