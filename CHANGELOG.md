@@ -3,6 +3,7 @@
 ## 0.1.4
 
 - Preserve sole successful response statuses, empty bodies, headers, cookies, path-level parameters, HEAD/OPTIONS/TRACE, and omitted operation IDs in generated services and their contract tests. Optional parameters default to absent.
+- Support every declared concrete success response with status-specific validation. For operations with multiple successes, backends select one with `BackendResponse(status, body)`; bare values use declared 200, and require explicit selection when 200 is absent.
 - Keep generated operation, model, and helper names distinct. Support scalar, array, map, and boolean-true component aliases, escaped schema references, additional-property validation, and common numeric/string/array constraints. Optional fields no longer implicitly allow null, and omitted response fields remain omitted. Unsupported schema constructs fail before artifacts are written.
 - Split long Python string literals in linear space and time, including unbroken and escaped Unicode text.
 - Preserve aliases, allowed extra fields and omitted fields when backends return model instances, including inside lists and dictionaries. Values still validate against the declared response schema.

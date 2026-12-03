@@ -6,7 +6,7 @@ using TestItemRunner
     if python === nothing
         @test_skip "Set PYTHONSERVICES_TEST_PYTHON to Python with the test requirements installed"
     else
-        for wire in ("self", "backend", "unimplemented")
+        for wire in ("self", "backend", "unimplemented", "_backend_response")
             # The suffixed wire name is also present, so escaping the reserved
             # name must still preserve both values independently.
             names = [wire, wire * "_"]

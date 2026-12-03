@@ -15,6 +15,7 @@ using TestItemRunner
             ["dict"], ["document"], ["load_backend"],
             ["a-b", "a_b", "a b", "a_b_2", "class", "class_", "1 operation"],
             ["models", "__init__", "__getattribute__", "__class__"],
+            ["_backend_response", "_RESPONSES", "_RESPONSE_ADAPTERS"],
         ]
         for ids in groups
             @testset "$ids" begin
@@ -137,7 +138,8 @@ end
     if python === nothing
         @test_skip "Set PYTHONSERVICES_TEST_PYTHON to the service test environment"
     else
-        names = ["a-b", "a_b", "AB", "BaseModel", "RootModel", "Field", "Backend", "Models", "123"]
+        names = ["a-b", "a_b", "AB", "BaseModel", "RootModel", "Field", "Backend", "Models", "123",
+                 "BackendResponse", "TypeAdapter", "ValidationError", "dataclass"]
         components = Dict(name => Dict("type" => "object", "properties" =>
             Dict("value_" * string(i) => Dict("type" => "string")),
             "required" => ["value_" * string(i)], "additionalProperties" => false)

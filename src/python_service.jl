@@ -30,7 +30,9 @@ const _PY_MODEL_ATTRIBUTES = Set(["construct", "copy", "dict", "from_orm", "json
 const _PY_MODULE_NAMES = Set(["Any", "Annotated", "BaseModel", "RootModel", "ConfigDict", "Field",
     "Literal", "date", "datetime", "Backend", "Models", "CallerFault", "FastAPI", "Form",
     "JSONResponse", "Response", "Path", "Query", "Header", "Cookie", "Body", "Request", "APIRoute", "get_openapi",
-    "JsonFormRoute", "FORM_ARRAYS", "_response_value", "AfterValidator", "SkipJsonSchema", "TypeAlias", "_Omitted"])
+    "JsonFormRoute", "FORM_ARRAYS", "_response_value", "BackendResponse", "dataclass",
+    "TypeAdapter", "ValidationError", "ResponseValidationError", "_backend_response",
+    "_RESPONSES", "_RESPONSE_ADAPTERS", "AfterValidator", "SkipJsonSchema", "TypeAlias", "_Omitted"])
 
 # Locals of `create_app` an endpoint function must not shadow.
 const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
@@ -39,7 +41,7 @@ const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
 
 # Bindings used inside generated endpoint and backend method bodies. Keep
 # request values distinct from them, retaining their wire names as aliases.
-const _PY_PARAM_LOCALS = Set(["self", "backend", "unimplemented"])
+const _PY_PARAM_LOCALS = Set(["self", "backend", "unimplemented", "_backend_response"])
 
 const _PY_METHOD_ORDER = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 
@@ -551,6 +553,13 @@ end
 _PyParam(name, alias, marker, type, default, description) =
     _PyParam(name, alias, marker, type, default, description, false)
 
+struct _PySuccess
+    status::Int
+    type::_PyType
+    description::Union{Nothing,String}
+    body::Bool
+end
+
 struct _PyOperation
     path::String
     method::String
@@ -558,14 +567,15 @@ struct _PyOperation
     name::String
     summary::Union{Nothing,String}
     description::Union{Nothing,String}
-    response_description::Union{Nothing,String}
     params::Vector{_PyParam}
     form_fields::Vector{Pair{_PyParam,String}}  # backend parameter => form attribute
-    returns::_PyType
     form_arrays::Union{Nothing,Vector{String}}
-    status::Int
-    response_body::Bool
+    responses::Vector{_PySuccess}
 end
+
+_py_default_status(op) = length(op.responses) == 1 ? only(op.responses).status :
+    any(r -> r.status == 200, op.responses) ? 200 : nothing
+_py_return_type(op) = _pyunion([r.type for r in op.responses])
 
 function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint; embed=false)
     name, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
@@ -665,21 +675,24 @@ function _py_operation(c::_PyContext, functions, path, method, op, path_params=[
     responses = _pyget(op, "responses")
     successes = [(code, response) for (code, response) in _pyentries(responses)
                  if occursin(r"^2[0-9][0-9]$", code)]
-    # Multiple-success selection is handled separately from sole-success routes.
-    code, ok = length(successes) == 1 ? only(successes) : ("200", _pyget(responses, "200"))
-    ok === nothing && throw(ArgumentError("python_service: operation $operation_id needs a concrete success response"))
-    content = _pyget(ok, "content")
-    content === nothing || all(first(entry) == "application/json" for entry in _pyentries(content)) ||
-        throw(ArgumentError("python_service: only JSON response content is supported for $operation_id"))
-    json = content === nothing ? nothing : _pyget(content, "application/json")
-    status = parse(Int, code)
-    status in (204, 205) && json !== nothing && throw(ArgumentError(
-        "python_service: response $code cannot declare a body"))
-    returns = json === nothing ? _pyname("None") :
-        _py_type(c, _pyget(json, "schema", Dict()), hint * "Response")
+    isempty(successes) && throw(ArgumentError(
+        "python_service: operation $operation_id needs a concrete success response"))
+    rendered = _PySuccess[]
+    for (code, response) in successes
+        content = _pyget(response, "content")
+        content === nothing || all(first(entry) == "application/json" for entry in _pyentries(content)) ||
+            throw(ArgumentError("python_service: only JSON response content is supported for $operation_id"))
+        json = content === nothing ? nothing : _pyget(content, "application/json")
+        status = parse(Int, code)
+        status in (204, 205) && json !== nothing && throw(ArgumentError(
+            "python_service: response $code cannot declare a body"))
+        suffix = length(successes) == 1 ? "Response" : "Response" * code
+        returns = json === nothing ? _pyname("None") :
+            _py_type(c, _pyget(json, "schema", Dict()), hint * suffix)
+        push!(rendered, _PySuccess(status, returns, _pyget(response, "description"), json !== nothing))
+    end
     _PyOperation(path, method, operation_id, name, _pyget(op, "summary"),
-                 _pyget(op, "description"), _pyget(ok, "description"), params, form_fields, returns, form_arrays,
-                 status, json !== nothing)
+                 _pyget(op, "description"), params, form_fields, form_arrays, rendered)
 end
 
 # --- The files ---
@@ -875,7 +888,73 @@ end
 
 _py_endpoint_params(op) = op.params
 _py_backend_params(op) = [filter(p -> p.marker != "Form", op.params); first.(op.form_fields)]
-_py_operation_types(ops, params) = [t for op in ops for t in [op.returns; [p.type for p in params(op)]]]
+_py_operation_types(ops, params) = [t for op in ops for t in [[r.type for r in op.responses]; [p.type for p in params(op)]]]
+
+# FastAPI describes additional response models but does not validate responses
+# returned directly. Reuse Pydantic's adapters for each selected status.
+function _py_success_helpers(ops)
+    lines = ["_RESPONSES = {"]
+    for op in ops
+        length(op.responses) > 1 || continue
+        push!(lines, "    ")
+        _py_append!(lines, _PyStr(op.operation_id), 4; tail=3)
+        lines[end] *= ": {"
+        for response in op.responses
+            args = Any[_PyKw("description", _PyStr(something(response.description, "Success")))]
+            if response.body
+                model = _py_one(response.type) == "None" ? _PyCall("type", Any["None"]) : response.type
+                push!(args, _PyKw("model", model))
+            end
+            push!(lines, "        $(response.status): ")
+            _py_append!(lines, _PyCall("dict", args), 8; tail=1)
+            lines[end] *= ","
+        end
+        push!(lines, "    },")
+    end
+    append!(lines, [
+        "}",
+        "_RESPONSE_ADAPTERS = {",
+        "    operation: {",
+        "        status: TypeAdapter(spec[\"model\"]) if \"model\" in spec else None",
+        "        for status, spec in responses.items()",
+        "    }",
+        "    for operation, responses in _RESPONSES.items()",
+        "}",
+        "", "",
+        "def _backend_response(value, operation, default):",
+        "    if isinstance(value, BackendResponse):",
+        "        status, value = value.status, value.body",
+        "    else:",
+        "        status = default",
+        "    if status is None:",
+        "        raise ValueError(",
+        "            f\"{operation} requires BackendResponse(status, body)\"",
+        "        )",
+        "    adapters = _RESPONSE_ADAPTERS[operation]",
+        "    if type(status) is not int or status not in adapters:",
+        "        raise ValueError(f\"{operation}: undeclared success {status!r}\")",
+        "    adapter = adapters[status]",
+        "    if adapter is None:",
+        "        if value is not None:",
+        "            raise ValueError(f\"{operation}: {status} has no body\")",
+        "        return Response(status_code=status)",
+        "    value = _response_value(value)",
+        "    try:",
+        "        validated = adapter.validate_python(value)",
+        "    except ValidationError as error:",
+        "        errors = [",
+        "            {**item, \"loc\": (\"response\",) + item[\"loc\"]}",
+        "            for item in error.errors()",
+        "        ]",
+        "        raise ResponseValidationError(errors, body=value) from error",
+        "    content = adapter.dump_python(",
+        "        validated, mode=\"json\", by_alias=True, exclude_unset=True",
+        "    )",
+        "    return JSONResponse(content, status_code=status)",
+        "", "",
+    ])
+    lines
+end
 
 # FastAPI's documented APIRoute hook normalizes the alternate encoding before
 # its usual Body validation. JSON and form inputs share the backend keywords.
@@ -934,6 +1013,7 @@ class JsonFormRoute(APIRoute):
 
 function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     dual = any(op -> op.form_arrays !== nothing, ops)
+    multiple = any(op -> length(op.responses) > 1, ops)
     names = _py_type_names(_py_operation_types(ops, _py_endpoint_params))
     push!(names, "Any")
     any(_py_omittable, (p for op in ops for p in op.params)) && push!(names, "_Omitted")
@@ -946,10 +1026,13 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     append!(lines, _py_import_lines("fastapi", union(Set(["FastAPI", "Request"]), markers)))
     push!(lines, "from fastapi.responses import JSONResponse, Response",
           "from pydantic import BaseModel", "")
+    multiple && append!(lines, ["from fastapi.exceptions import ResponseValidationError",
+        "from pydantic import TypeAdapter, ValidationError", ""])
     if dual
         append!(lines, ["from fastapi.openapi.utils import get_openapi", "from fastapi.routing import APIRoute", ""])
     end
-    append!(lines, _py_import_lines(".backend", ["Backend", "CallerFault", "load_backend"]))
+    append!(lines, _py_import_lines(".backend", [["Backend", "CallerFault", "load_backend"];
+        multiple ? ["BackendResponse"] : String[]]))
     append!(lines, _py_import_lines(".models", _py_model_names(names)))
     url(u) = u === nothing ? "None" : _py_literal(u)
     push!(lines, "", "OPENAPI_URL = " * url(openapi_url), "DOCS_URL = " * url(docs_url), "", "")
@@ -976,7 +1059,8 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         "        return {key: _response_value(item) for key, item in value.items()}",
         "    return value",
         "", "",
-    ])
+        ])
+    multiple && append!(lines, _py_success_helpers(ops))
     push!(lines, "def create_app(backend: Backend | None = None) -> FastAPI:")
     append!(lines, _py_docstring("""
         The service, answering through `backend`.
@@ -1015,21 +1099,29 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         "        return JSONResponse({\"detail\": str(error)}, 501)",
         ])
     for op in ops
+        dynamic = length(op.responses) > 1
+        response = first(op.responses)
         args = Any[_PyStr(op.path), _PyKw("operation_id", _PyStr(op.operation_id))]
-        op.status == 200 || push!(args, _PyKw("status_code", string(op.status)))
-        if !op.response_body
+        # This declared status only seeds FastAPI's OpenAPI metadata; the
+        # helper requires an explicit status when no default is unambiguous.
+        status = something(_py_default_status(op), response.status)
+        status == 200 || push!(args, _PyKw("status_code", string(status)))
+        if dynamic || !response.body
             push!(args, _PyKw("response_class", "Response"), _PyKw("response_model", "None"))
         else
             push!(args, _PyKw("response_model_exclude_unset", "True"))
         end
         op.summary === nothing || push!(args, _PyKw("summary", _PyStr(op.summary)))
         op.description === nothing || push!(args, _PyKw("description", _PyStr(op.description)))
-        op.response_description === nothing ||
-            push!(args, _PyKw("response_description", _PyStr(op.response_description)))
+        if dynamic
+            push!(args, _PyKw("responses", _pysub("_RESPONSES", _PyStr(op.operation_id))))
+        elseif response.description !== nothing
+            push!(args, _PyKw("response_description", _PyStr(response.description)))
+        end
         push!(lines, "", "    @")
         _py_append!(lines, _PyCall("app." * op.method, args), 4)
         append!(lines, _py_def_lines(op.name, [(p.name, _py_annotated(p), p.default) for p in op.params],
-                                     op.returns, 4))
+                                     dynamic ? _pyname("Response") : response.type, 4))
         kwargs = Any[_PyKw(p.name, p.name) for p in op.params if p.marker != "Form"]
         for form in op.params
             form.marker == "Form" || continue
@@ -1041,24 +1133,41 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
             end
         end
         call = _PyCall("backend." * op.name, kwargs)
-        push!(lines, op.response_body ? "        return " : "        ")
-        value = op.response_body ? _PyCall("_response_value", Any[call]) : call
-        _py_append!(lines, value, 8)
-        op.response_body || push!(lines, "        return None")
+        push!(lines, dynamic || response.body ? "        return " : "        ")
+        if dynamic
+            call = _PyCall("_backend_response", Any[call, _PyStr(op.operation_id),
+                _py_default_status(op) === nothing ? "None" : string(_py_default_status(op))])
+        elseif response.body
+            call = _PyCall("_response_value", Any[call])
+        end
+        _py_append!(lines, call, 8)
+        dynamic || response.body || push!(lines, "        return None")
     end
     push!(lines, "", "    return app")
     lines
 end
 
 function _py_backend_file(ops, header, title, env, model_calls)
+    multiple = any(op -> length(op.responses) > 1, ops)
     names = _py_type_names(_py_operation_types(ops, _py_backend_params))
+    multiple && push!(names, "Any")
     lines = [header; ""; _py_docstring("The backend of " * title * ": one method per operation.", 0)]
     push!(lines, "", "import importlib", "import os")
+    multiple && push!(lines, "from dataclasses import dataclass")
     append!(lines, _py_type_imports(names))
     models = _py_model_names(names)
     isempty(models) || append!(lines, [""; _py_import_lines(".models", models)])
     isempty(model_calls) || append!(lines, _py_import_lines(".runtime", ["Models", "load_models"]))
     push!(lines, "", "ENVIRONMENT_VARIABLE = " * _py_literal(env), "", "")
+    multiple && append!(lines, [
+        "@dataclass(frozen=True)",
+        "class BackendResponse:",
+        "    \"\"\"Select a declared success status and its validated body.\"\"\"",
+        "",
+        "    status: int",
+        "    body: Any = None",
+        "", "",
+    ])
     push!(lines, "class CallerFault(Exception):")
     append!(lines, _py_docstring("A request the caller got wrong, answered with `status`.", 4))
     append!(lines, [
@@ -1098,7 +1207,9 @@ function _py_backend_file(ops, header, title, env, model_calls)
     for op in ops
         push!(lines, "")
         params = [(p.name, _py_backend_type(p), p.default) for p in _py_backend_params(op)]
-        append!(lines, _py_def_lines(op.name, params, op.returns, 4; method=true))
+        returns = _py_return_type(op)
+        length(op.responses) > 1 && (returns = _pyunion([returns, _pyname("BackendResponse")]))
+        append!(lines, _py_def_lines(op.name, params, returns, 4; method=true))
         append!(lines, _py_docstring(something(op.summary, "The answer of `" * op.operation_id * "`."), 8))
         call = get(model_calls, op.name, nothing)
         if call === nothing
@@ -1412,6 +1523,15 @@ function _py_readme(title, version, package, distribution, env, license, copyrig
         "`$package.models`, or dicts and lists that validate against them. Raise",
         "`$package.backend.CallerFault(status, message)` to answer the caller with an error.",
         "Tests and other Python code can pass a backend directly: `create_app(Models())`.",
+        (any(op -> length(op.responses) > 1, ops) ? [
+            "",
+            "For an operation declaring multiple success statuses, return",
+            "`$package.backend.BackendResponse(status, body)` to select one. The body",
+            "is validated against that status's schema; a bodyless status requires",
+            "`None`. A bare value uses 200 if declared. When multiple successes omit",
+            "200, an explicit `BackendResponse` is required. Invalid statuses or bodies",
+            "are backend errors (HTTP 500), not successful responses.",
+        ] : String[])...,
         "",
         "An omitted input uses its default or `None`. Check for `None` before using it.",
         "Only nullable schemas accept explicit nulls. Omitting an optional form passes",
@@ -1484,6 +1604,11 @@ The generated package contains pydantic models, one endpoint and a keyword-only
 README, and pytest contract tests. Subclass `Backend` to implement application
 logic; the default methods answer HTTP 501. Select it with
 `<PACKAGE>_BACKEND=module:object` or pass it to `create_app(backend)`.
+
+For multiple declared success statuses, the generated `BackendResponse(status,
+body)` selects the response and validates its body against that status's schema.
+A bare return uses the sole success status, or 200 when declared. Multiple
+success statuses without 200 require an explicit `BackendResponse`.
 
 `openapi_url` and `docs_url` default to `/openapi.json` and `/docs`, disabled when
 an operation occupies that path. An explicit URL reserves that path for the
