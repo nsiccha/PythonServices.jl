@@ -6,9 +6,14 @@ using TestItemRunner
     if python === nothing
         @test_skip "Set PYTHONSERVICES_TEST_PYTHON to Python with the test requirements installed"
     else
-        for wire in ("self", "backend", "unimplemented", "_backend_response")
-            # The suffixed wire name is also present, so escaping the reserved
-            # name must still preserve both values independently.
+        for (wire, first, second) in (
+            ("self", "self_", "self__2"),
+            ("backend", "backend_", "backend__2"),
+            ("unimplemented", "unimplemented_", "unimplemented__2"),
+            ("_backend_response", "backend_response", "backend_response_"),
+        )
+            # The suffixed wire name is also present. Normalizing or escaping
+            # the name must preserve both values independently.
             names = [wire, wire * "_"]
             schema = Dict("type" => "string")
             response = Dict("200" => Dict("description" => "Echoed values", "content" =>
@@ -42,8 +47,8 @@ using TestItemRunner
                 from names_service.backend import Backend, CallerFault
 
                 WIRE = "$wire"
-                FIRST = WIRE + "_"
-                SECOND = WIRE + "__2"
+                FIRST = "$first"
+                SECOND = "$second"
 
 
                 class EchoBackend(Backend):
