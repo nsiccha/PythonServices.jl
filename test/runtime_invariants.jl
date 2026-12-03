@@ -212,10 +212,12 @@ class RuntimeInvariants(unittest.TestCase):
             model.log_likelihood({}, draws), {"log_likelihood": [1.0, 3.0]}
         )
         self.assertEqual(draws, original)
-        self.assertEqual(
-            model.log_likelihood({}, {"unconstrained": [], "a": []}),
-            {"log_likelihood": []},
-        )
+        with patch.object(model, "data") as prepare:
+            self.assertEqual(
+                model.log_likelihood({}, {"unconstrained": [], "a": []}),
+                {"log_likelihood": []},
+            )
+            prepare.assert_not_called()
         for u, a in ((1, 2), (2, 1), (0, 1), (1, 0)):
             with self.subTest(lengths=(u, a)):
                 draws = {"unconstrained": [[1.0]] * u, "a": [1.0] * a}

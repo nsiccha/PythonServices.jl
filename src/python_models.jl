@@ -564,6 +564,8 @@ class JaxModel:
         count = len(draws["unconstrained"])
         if any(len(column) != count for column in draws.values()):
             raise ValueError("draw columns must have the same length")
+        if count == 0:
+            return {"log_likelihood": []}
         module = self.module
         prepared = self.data(data)
         unconstrained = jnp.asarray(draws["unconstrained"], dtype=jnp.float64)
