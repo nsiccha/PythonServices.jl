@@ -1,6 +1,7 @@
 module PythonServices
 
 import JSON
+import TOML
 
 export python_service
 

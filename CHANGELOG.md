@@ -13,6 +13,7 @@
 - Initialize generated JAX fits from the emitted module's `dimension(prepared)` API so parameter counts follow each request's data. Static and data-dependent layouts use the same path, including multi-chain initialization.
 - Share one generated model registry across concurrent first calls, retry failed initialization, and reject unequal draw-column lengths before model evaluation. Empty draw batches return empty results directly.
 - Wrap larger model registries within the generated source line limit while preserving model order.
+- Generate Python packaging metadata with Julia's TOML standard library while preserving package values and bundled model artifacts.
 
 ## 0.1.3
 
