@@ -109,6 +109,11 @@ struct _PyCall
     args::Vector{Pair{String,Any}}
 end
 
+# A list value, using the same wrapping rules as calls and type arguments.
+struct _PyList
+    items::Vector{Any}
+end
+
 # A keyword argument inside a broken call.
 struct _PyKw
     key::String
@@ -186,6 +191,7 @@ function _py_one(x::_PyType)
     isempty(x.args) ? x.head : x.head * "[" * join(map(_py_one, x.args), ", ") * "]"
 end
 _py_one(x::_PyCall) = x.head * "(" * join(map(_py_one, _py_call_items(x)), ", ") * ")"
+_py_one(x::_PyList) = "[" * join(map(_py_one, x.items), ", ") * "]"
 _py_call_items(x::_PyCall) = Any[isempty(k) ? v : _PyKw(k, v) for (k, v) in x.args]
 
 # `x` as source lines: the first continues a line with `avail` characters left
@@ -217,6 +223,7 @@ function _py_break(x::_PyType, indent, tail)
               _py_block(x.head * "[", "]", x.args, indent)
 end
 _py_break(x::_PyCall, indent, tail) = _py_block(x.head * "(", ")", _py_call_items(x), indent)
+_py_break(x::_PyList, indent, tail) = _py_block("[", "]", x.items, indent)
 
 function _py_block(open, close, items, indent; separator="")
     pad = indent + 4

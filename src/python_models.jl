@@ -181,7 +181,8 @@ function _py_runtime_init(header, package, models, kinds)
     end
     push!(lines, "", "    def all(self) -> list:")
     append!(lines, _py_docstring("Every model.", 8))
-    push!(lines, "        return [" * join(["self." * name for (name, _) in models], ", ") * "]")
+    push!(lines, "        return ")
+    _py_append!(lines, _PyList(Any["self." * name for (name, _) in models]), 8)
     # Uppercase globals cannot collide with lowercase model submodules.
     push!(lines, "", "", "_MODELS: Models | None = None", "_MODELS_LOCK = threading.Lock()",
           "", "", "def load_models() -> Models:")
