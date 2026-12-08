@@ -438,8 +438,9 @@ function _py_class!(c::_PyContext, name::AbstractString, schema)
         T = _py_type(c, field, name * _py_capwords(wire))
         isrequired = wire in required
         default = _pyget(field, "default")
-        # An optional field without a default (or a `null` one) is nullable.
-        isrequired || default !== nothing || (T = _pyunion([T, _pyname("None")]))
+        # Optional is not nullable: an optional field may be left out (its
+        # `None` default stays unset, so responses omit it), and only a
+        # schema whose type includes "null" admits null.
         source = isrequired ? nothing : _py_value(default)
         _PyField(pyname, alias, T, isrequired, source, _pyget(field, "description"))
     end
@@ -474,10 +475,11 @@ function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint)
     name, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
     T = _py_type(c, schema, hint * _py_capwords(wire))
     default = _pyget(schema, "default")
+    # A parameter left out arrives as `None`; its schema stays as declared,
+    # nullable only when the document says so.
     source = if required
         nothing
     elseif default === nothing
-        T = _pyunion([T, _pyname("None")])
         "None"
     else
         _py_value(default)
@@ -491,9 +493,15 @@ function _py_operation(c::_PyContext, functions, path, method, op)
     taken = Set{String}()
     params = _PyParam[]
     for p in something(_pyget(op, "parameters"), [])
-        marker = _pyget(p, "in") == "path" ? "Path" : "Query"
-        push!(params, _py_param(c, taken, _pyget(p, "name"), _pyget(p, "schema"), marker,
-                                _pyget(p, "required"), hint))
+        location, wire = _pyget(p, "in"), _pyget(p, "name")
+        # OpenAPI: `required` defaults to false; a path parameter must be required.
+        required = _pyget(p, "required", false)
+        required isa Bool || throw(ArgumentError(
+            "python_service: the `required` of parameter $wire must be true or false"))
+        location == "path" && !required && throw(ArgumentError(
+            "python_service: path parameter $wire must be required"))
+        push!(params, _py_param(c, taken, wire, _pyget(p, "schema"),
+                                location == "path" ? "Path" : "Query", required, hint))
     end
     body = _pyget(op, "requestBody")
     if body !== nothing
@@ -712,7 +720,10 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         "        return JSONResponse({\"detail\": str(error)}, 501)",
         ])
     for op in ops
-        args = Pair{String,Any}["" => _PyStr(op.path), "operation_id" => _PyStr(op.operation_id)]
+        # Optional fields the backend left out stay out of the response:
+        # `null` is not a value of a field the document does not make nullable.
+        args = Pair{String,Any}["" => _PyStr(op.path), "operation_id" => _PyStr(op.operation_id),
+                                "response_model_exclude_unset" => "True"]
         op.summary === nothing || push!(args, "summary" => _PyStr(op.summary))
         op.description === nothing || push!(args, "description" => _PyStr(op.description))
         op.response_description === nothing ||
