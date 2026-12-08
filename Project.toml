@@ -1,7 +1,7 @@
 name = "PythonServices"
 uuid = "08e14398-3234-4bc5-8993-fc7113c0b37e"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.1"
+version = "0.1.2"
 
 [deps]
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
