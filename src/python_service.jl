@@ -29,11 +29,12 @@ const _PY_MODEL_ATTRIBUTES = Set(["construct", "copy", "dict", "from_orm", "json
 # Names the generated modules import or define themselves.
 const _PY_MODULE_NAMES = Set(["Any", "Annotated", "BaseModel", "ConfigDict", "Field",
     "Literal", "date", "datetime", "Backend", "CallerFault", "FastAPI", "Form",
-    "JSONResponse", "Path", "Query", "Request"])
+    "JSONResponse", "Path", "Query", "Body", "Request", "_response_value",
+    "AfterValidator", "SkipJsonSchema", "TypeAlias", "_Omitted"])
 
 # Locals of `create_app` an endpoint function must not shadow.
 const _PY_APP_LOCALS = Set(["app", "backend", "shipped", "served_document",
-    "caller_fault", "unimplemented"])
+    "caller_fault", "unimplemented", "_Service"])
 
 # Bindings used inside generated endpoint and backend method bodies. Keep
 # request values distinct from them, retaining their wire names as aliases.
@@ -42,7 +43,7 @@ const _PY_PARAM_LOCALS = Set(["self", "backend", "unimplemented"])
 const _PY_METHOD_ORDER = ("get", "post", "put", "patch", "delete")
 
 # Where each name of a type expression is imported from.
-const _PY_TYPE_IMPORTS = Dict("Annotated" => "typing", "Any" => "typing",
+const _PY_TYPE_IMPORTS = Dict("Annotated" => "typing", "Any" => "typing", "TypeAlias" => "typing",
                               "Literal" => "typing", "date" => "datetime",
                               "datetime" => "datetime")
 const _PY_BUILTIN_TYPES = Set(["list", "dict", "str", "int", "float", "bool", "None"])
@@ -113,6 +114,11 @@ struct _PyKw
     value::Any
 end
 
+struct _PyFormValue
+    attribute::String
+    default::String
+end
+
 function _py_escape(s::AbstractString)
     io = IOBuffer()
     for c in s
@@ -169,6 +175,7 @@ end
 _py_one(x::AbstractString) = x
 _py_one(x::_PyStr) = _py_literal(x.text)
 _py_one(x::_PyKw) = x.key * "=" * _py_one(x.value)
+_py_one(x::_PyFormValue) = "_form." * x.attribute * " if _form is not None else " * x.default
 function _py_one(x::_PyType)
     x.union && return join(map(_py_one, x.args), " | ")
     isempty(x.args) ? x.head : x.head * "[" * join(map(_py_one, x.args), ", ") * "]"
@@ -185,6 +192,11 @@ function _py_lines(x, indent::Integer, avail::Integer, tail::Integer=0)
 end
 
 _py_break(x::AbstractString, indent, tail) = [x]
+function _py_break(x::_PyFormValue, indent, tail)
+    pad = " "^(indent + 4)
+    ["(", pad * "_form." * x.attribute, pad * "if _form is not None",
+     pad * "else " * x.default, " "^indent * ")"]
+end
 function _py_break(x::_PyStr, indent, tail)
     pad = " "^(indent + 4)
     ["("; [pad * c for c in _py_str_chunks(x.text, _PY_WIDTH - indent - 4)]; " "^indent * ")"]
@@ -366,6 +378,7 @@ struct _PyClass
     name::String
     description::Union{Nothing,String}
     fields::Vector{_PyField}
+    form::Bool
 end
 
 struct _PyContext
@@ -407,7 +420,7 @@ function _py_type_of(c::_PyContext, schema, t::AbstractString, hint)
     end
     if t == "object"
         _pyget(schema, "properties") !== nothing &&
-            return _pyname(_py_class!(c, _py_class_name!(c.taken, hint), schema))
+            return _pyname(_py_class!(c, _py_class_name!(c.taken, hint), schema).name)
         values = _pyget(schema, "additionalProperties")
         return _pysub("dict", _pyname("str"),
                       values === nothing ? _pyname("Any") : _py_type(c, values, hint * "Value"))
@@ -425,12 +438,12 @@ function _py_component_class!(c::_PyContext, ref::AbstractString)
     name = _py_class_name!(c.taken, key)
     # Named before it is built, so a recursive type refers to itself.
     c.component_classes[key] = name
-    _py_class!(c, name, _pyget(c.components, key))
+    _py_class!(c, name, _pyget(c.components, key)).name
 end
 
 # Build the class `name` for an object schema; classes its fields need are
 # built first, so `c.classes` lists dependencies before their users.
-function _py_class!(c::_PyContext, name::AbstractString, schema)
+function _py_class!(c::_PyContext, name::AbstractString, schema; form=false)
     required = Set(String.(something(_pyget(schema, "required"), String[])))
     taken = Set{String}()
     fields = map(_pyentries(_pyget(schema, "properties"))) do (wire, field)
@@ -444,8 +457,9 @@ function _py_class!(c::_PyContext, name::AbstractString, schema)
         source = isrequired ? nothing : _py_value(default)
         _PyField(pyname, alias, T, isrequired, source, _pyget(field, "description"))
     end
-    push!(c.classes, _PyClass(name, _pyget(schema, "description"), fields))
-    name
+    cls = _PyClass(name, _pyget(schema, "description"), fields, form)
+    push!(c.classes, cls)
+    cls
 end
 
 # --- Operations ---
@@ -453,7 +467,7 @@ end
 struct _PyParam
     name::String
     alias::Union{Nothing,String}
-    marker::String               # "Path", "Query" or "Form"
+    marker::String               # "Path", "Query", "Body" or "Form"
     type::_PyType
     default::Union{Nothing,String}   # Python source; `nothing` = required
     description::Union{Nothing,String}
@@ -468,6 +482,7 @@ struct _PyOperation
     description::Union{Nothing,String}
     response_description::Union{Nothing,String}
     params::Vector{_PyParam}
+    form_fields::Vector{Pair{_PyParam,String}}  # backend parameter => form attribute
     returns::_PyType
 end
 
@@ -492,6 +507,7 @@ function _py_operation(c::_PyContext, functions, path, method, op)
     hint = _py_capwords(name)
     taken = Set{String}()
     params = _PyParam[]
+    form_fields = Pair{_PyParam,String}[]
     for p in something(_pyget(op, "parameters"), [])
         location, wire = _pyget(p, "in"), _pyget(p, "name")
         # OpenAPI: `required` defaults to false; a path parameter must be required.
@@ -505,21 +521,38 @@ function _py_operation(c::_PyContext, functions, path, method, op)
     end
     body = _pyget(op, "requestBody")
     if body !== nothing
+        required = _pyget(body, "required", false)
+        required isa Bool || throw(ArgumentError(
+            "python_service: the `required` of requestBody for $name must be true or false"))
         for (media, content) in _pyentries(_pyget(body, "content"))
             schema = _pyget(content, "schema")
             if media == "application/json"
                 # One JSON object: the endpoint's `request` parameter.
                 pname, alias = _py_member_name!(taken, "request")
                 push!(params, _PyParam(pname, alias, "Body", _py_type(c, schema, hint * "Request"),
-                                       _pyget(body, "required") === true ? nothing : "None",
+                                       required ? nothing : "None",
                                        _pyget(body, "description")))
                 continue
             end
             media == "application/x-www-form-urlencoded" ||
                 throw(ArgumentError("python_service: no form for request bodies of type $media"))
-            required = Set(String.(something(_pyget(schema, "required"), String[])))
-            for (wire, s) in _pyentries(_pyget(schema, "properties"))
-                push!(params, _py_param(c, taken, wire, s, "Form", wire in required, hint))
+            # FastAPI checks presence for a possibly absent form model, then
+            # validates its fields together. Keep the backend's flat keywords.
+            model = _py_class!(c, _py_class_name!(c.taken, hint * "Form"), schema; form=true)
+            T = _pyunion([_pyname(model.name), _pyname("None")])
+            push!(params, _PyParam("_form", nothing, "Form", T, required ? nothing : "None",
+                                   _pyget(body, "description")))
+            properties = _pyget(schema, "properties")
+            for f in model.fields
+                wire = something(f.alias, f.name)
+                key, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
+                default = if f.required && !required
+                    _py_value(_pyget(_pyget(properties, wire), "default"))
+                else
+                    f.default
+                end
+                param = _PyParam(key, alias, "Form", f.type, default, f.description)
+                push!(form_fields, param => f.name)
             end
         end
     end
@@ -529,7 +562,7 @@ function _py_operation(c::_PyContext, functions, path, method, op)
     returns = json === nothing ? _pyname("Any") :
         _py_type(c, _pyget(json, "schema"), hint * "Response")
     _PyOperation(path, method, _pyget(op, "operationId"), name, _pyget(op, "summary"),
-                 _pyget(op, "description"), _pyget(ok, "description"), params, returns)
+                 _pyget(op, "description"), _pyget(ok, "description"), params, form_fields, returns)
 end
 
 # --- The files ---
@@ -590,22 +623,52 @@ end
 
 _py_type_names(types) = foldl(_py_names!, types; init=Set{String}())
 
-function _py_models_file(c::_PyContext, header, title)
-    names = _py_type_names(f.type for cls in c.classes for f in cls.fields)
-    aliased = any(f -> f.alias !== nothing, (f for cls in c.classes for f in cls.fields))
-    lines = [header; ""; _py_docstring("Response models of " * title * ".", 0)]
+# An unset default may be None in Python. On the wire only a declared
+# nullable type accepts an explicit null.
+_py_nullable(t) = t.head in ("None", "Any") || (t.union && any(_py_nullable, t.args))
+_py_omittable(p) = p.default == "None" && !_py_nullable(p.type)
+_py_input_type(p) = _py_omittable(p) ? _pyunion([p.type, _pyname("_Omitted")]) : p.type
+_py_backend_type(p) = _py_omittable(p) ? _pyunion([p.type, _pyname("None")]) : p.type
+
+function _py_models_file(c::_PyContext, header, title, ops)
+    fields = (f for cls in c.classes for f in cls.fields)
+    names = _py_type_names(f.type for f in fields)
+    pydantic = ["BaseModel", "Field"]
+    any(f -> f.alias !== nothing, fields) && push!(pydantic, "ConfigDict")
+    omitted = any(_py_omittable, fields) || any(_py_omittable, (p for op in ops for p in op.params))
+    if omitted
+        push!(names, "Annotated", "TypeAlias")
+        push!(pydantic, "AfterValidator")
+    end
+    lines = [header; ""; _py_docstring("Request and response models of " * title * ".", 0)]
     push!(lines, "", "from __future__ import annotations", "")
     std = _py_type_imports(names)
     isempty(std) || append!(lines, [std; ""])
-    append!(lines, _py_import_lines("pydantic", aliased ? ["BaseModel", "ConfigDict", "Field"] :
-                                                          ["BaseModel", "Field"]))
+    append!(lines, _py_import_lines("pydantic", pydantic))
+    if omitted
+        append!(lines, [
+            "from pydantic.json_schema import SkipJsonSchema",
+            "", "",
+            "def _reject_null(value: None) -> None:",
+            "    raise ValueError(\"Omit this value instead of sending null\")",
+            "", "",
+            "# Python sees None for an omitted value. Explicit inputs undergo",
+            "# validation, so this branch accepts no input and adds no schema.",
+            "_Omitted: TypeAlias = Annotated[",
+            "    SkipJsonSchema[None], AfterValidator(_reject_null)",
+            "]",
+        ])
+    end
     classes = Set(cls.name for cls in c.classes)
     defined, rebuild = Set{String}(), String[]
     for cls in c.classes
-        push!(lines, "", "", "class " * cls.name * "(BaseModel):")
+        # Unknown keys count as a supplied form, even when every known
+        # field is missing. Only declared fields reach the backend.
+        base = cls.form ? "BaseModel, extra=\"allow\"" : "BaseModel"
+        push!(lines, "", "", "class " * cls.name * "(" * base * "):")
         body = String[]
         cls.description === nothing || append!(body, _py_docstring(cls.description, 4))
-        if any(f -> f.alias !== nothing, cls.fields)
+        if !cls.form && any(f -> f.alias !== nothing, cls.fields)
             isempty(body) || push!(body, "")
             push!(body, "    model_config = ConfigDict(populate_by_name=True)")
         end
@@ -628,7 +691,7 @@ function _py_field_lines(f::_PyField)
     f.description === nothing || push!(args, "description" => _PyStr(f.description))
     lines = ["    " * f.name * ": "]
     isempty(args) && return _py_append!(lines, f.type, 4)
-    _py_append!(lines, f.type, 4; tail=length(" = Field("))
+    _py_append!(lines, _py_input_type(f), 4; tail=length(" = Field("))
     lines[end] *= " = "
     _py_append!(lines, _PyCall("Field", args), 4)
 end
@@ -663,14 +726,17 @@ function _py_annotated(p::_PyParam)
     args = Pair{String,Any}[]
     p.alias === nothing || push!(args, "alias" => _PyStr(p.alias))
     p.description === nothing || push!(args, "description" => _PyStr(p.description))
-    _PyType("Annotated", Any[p.type, _PyCall(p.marker, args)], false)
+    _PyType("Annotated", Any[_py_input_type(p), _PyCall(p.marker, args)], false)
 end
 
-_py_operation_types(ops) = [t for op in ops for t in [op.returns; [p.type for p in op.params]]]
+_py_endpoint_params(op) = op.params
+_py_backend_params(op) = [filter(p -> p.marker != "Form", op.params); first.(op.form_fields)]
+_py_operation_types(ops, params) = [t for op in ops for t in [op.returns; [p.type for p in params(op)]]]
 
 function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
-    names = _py_type_names(_py_operation_types(ops))
+    names = _py_type_names(_py_operation_types(ops, _py_endpoint_params))
     push!(names, "Any")
+    any(_py_omittable, (p for op in ops for p in op.params)) && push!(names, "_Omitted")
     isempty(ops) || all(op -> isempty(op.params), ops) || push!(names, "Annotated")
     markers = Set(p.marker for op in ops for p in op.params)
     lines = [header; ""; _py_docstring("FastAPI app of " * title * " " * version * ".", 0)]
@@ -678,7 +744,7 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     append!(lines, _py_type_imports(names))
     push!(lines, "")
     append!(lines, _py_import_lines("fastapi", union(Set(["FastAPI", "Request"]), markers)))
-    push!(lines, "from fastapi.responses import JSONResponse", "")
+    push!(lines, "from fastapi.responses import JSONResponse", "from pydantic import BaseModel", "")
     append!(lines, _py_import_lines(".backend", ["Backend", "CallerFault", "load_backend"]))
     append!(lines, _py_import_lines(".models", _py_model_names(names)))
     url(u) = u === nothing ? "None" : _py_literal(u)
@@ -687,6 +753,18 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
     append!(lines, _py_docstring("The OpenAPI document the service was generated from.", 4))
     push!(lines, "    text = resources.files(__package__).joinpath(\"openapi.json\")",
           "    return json.loads(text.read_text(encoding=\"utf-8\"))", "", "")
+    append!(lines, [
+        "def _response_value(value: Any) -> Any:",
+        "    \"\"\"Give FastAPI the supplied values to validate, even for models.\"\"\"",
+        "    if isinstance(value, BaseModel):",
+        "        return value.model_dump(by_alias=True, exclude_unset=True)",
+        "    if isinstance(value, (list, tuple)):",
+        "        return [_response_value(item) for item in value]",
+        "    if isinstance(value, dict):",
+        "        return {key: _response_value(item) for key, item in value.items()}",
+        "    return value",
+        "", "",
+    ])
     push!(lines, "def create_app(backend: Backend | None = None) -> FastAPI:")
     append!(lines, _py_docstring("""
         The service, answering through `backend`.
@@ -695,17 +773,21 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         (`module:object`) is loaded; without that, every operation answers
         501. The app serves its OpenAPI document as generated, at
         `OPENAPI_URL`.""", 4))
-    push!(lines, "    if backend is None:", "        backend = load_backend()", "    app = ")
-    _py_append!(lines, _PyCall("FastAPI", Pair{String,Any}[
+    append!(lines, [
+        "    if backend is None:",
+        "        backend = load_backend()",
+        "    shipped = document()",
+        "",
+        "    class _Service(FastAPI):",
+        "        def openapi(self) -> dict[str, Any]:",
+        "            return shipped",
+        "",
+        "    app = ",
+    ])
+    _py_append!(lines, _PyCall("_Service", Pair{String,Any}[
         "title" => _PyStr(title), "version" => _PyStr(version),
         "openapi_url" => "OPENAPI_URL", "docs_url" => "DOCS_URL", "redoc_url" => "None"]), 4)
     append!(lines, [
-        "    shipped = document()",
-        "",
-        "    def served_document() -> dict[str, Any]:",
-        "        return shipped",
-        "",
-        "    app.openapi = served_document",
         "",
         "    @app.exception_handler(CallerFault)",
         "    async def caller_fault(",
@@ -732,16 +814,26 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         _py_append!(lines, _PyCall("app." * op.method, args), 4)
         append!(lines, _py_def_lines(op.name, [(p.name, _py_annotated(p), p.default) for p in op.params],
                                      op.returns, 4))
+        kwargs = Pair{String,Any}[p.name => p.name for p in op.params if p.marker != "Form"]
+        for form in op.params
+            form.marker == "Form" || continue
+            required = form.default === nothing
+            required && push!(lines, "        assert _form is not None")
+            for (p, attr) in op.form_fields
+                value = required ? "_form." * attr : _PyFormValue(attr, p.default)
+                push!(kwargs, p.name => value)
+            end
+        end
+        call = _PyCall("backend." * op.name, kwargs)
         push!(lines, "        return ")
-        _py_append!(lines, _PyCall("backend." * op.name,
-                                   Pair{String,Any}[p.name => p.name for p in op.params]), 8)
+        _py_append!(lines, _PyCall("_response_value", Pair{String,Any}["" => call]), 8)
     end
     push!(lines, "", "    return app")
     lines
 end
 
 function _py_backend_file(ops, header, title, env, model_calls)
-    names = _py_type_names(_py_operation_types(ops))
+    names = _py_type_names(_py_operation_types(ops, _py_backend_params))
     lines = [header; ""; _py_docstring("The backend of " * title * ": one method per operation.", 0)]
     push!(lines, "", "import importlib", "import os")
     append!(lines, _py_type_imports(names))
@@ -787,8 +879,8 @@ function _py_backend_file(ops, header, title, env, model_calls)
     end
     for op in ops
         push!(lines, "")
-        append!(lines, _py_def_lines(op.name, [(p.name, p.type, p.default) for p in op.params],
-                                     op.returns, 4; method=true))
+        params = [(p.name, _py_backend_type(p), p.default) for p in _py_backend_params(op)]
+        append!(lines, _py_def_lines(op.name, params, op.returns, 4; method=true))
         append!(lines, _py_docstring(something(op.summary, "The answer of `" * op.operation_id * "`."), 8))
         call = get(model_calls, op.name, nothing)
         if call === nothing
@@ -885,6 +977,28 @@ function _py_contract_test(header, package)
         "    return out",
         "",
         "",
+        "def request_body(body, components):",
+        "    if body is None:",
+        "        return None",
+        "    required = body.get(\"required\", False)",
+        "    content = {}",
+        "    for media, entry in body[\"content\"].items():",
+        "        schema = canonical(entry[\"schema\"], components)",
+        "        if media == \"application/x-www-form-urlencoded\":",
+        "            # FastAPI wraps one form model with a presence condition.",
+        "            # Unwrap only when it agrees with the body's required flag.",
+        "            empty = {\"maxProperties\": 0}",
+        "            match schema.get(\"allOf\"):",
+        "                case [{\"not\": test}, {\"anyOf\": [model]}] if required:",
+        "                    if test == empty:",
+        "                        schema = model",
+        "                case [{\"anyOf\": [test, {\"anyOf\": [model]}]}] if not required:",
+        "                    if test == empty:",
+        "                        schema = model",
+        "        content[media] = schema",
+        "    return required, content",
+        "",
+        "",
         "def operations(doc):",
         ])
     append!(lines, _py_docstring("Each operation of `doc`, in the form `canonical` compares.", 4))
@@ -903,17 +1017,12 @@ function _py_contract_test(header, package)
         "                for p in operation.get(\"parameters\", [])",
         "            }",
         "            body = operation.get(\"requestBody\")",
-        "            if body is not None:",
-        "                body = {",
-        "                    media: canonical(content[\"schema\"], components)",
-        "                    for media, content in body[\"content\"].items()",
-        "                }",
         "            ok = operation[\"responses\"][\"200\"].get(\"content\", {})",
         "            schema = ok.get(\"application/json\", {}).get(\"schema\", {})",
         "            found[(path, method)] = {",
         "                \"operationId\": operation[\"operationId\"],",
         "                \"parameters\": parameters,",
-        "                \"requestBody\": body,",
+        "                \"requestBody\": request_body(body, components),",
         "                \"response\": canonical(schema, components),",
         "            }",
         "    return found",
@@ -937,8 +1046,10 @@ end
 
 _toml_string(s) = "\"" * _py_escape(s) * "\""
 
+_py_minimum_python(models) = any(m.kind == "stan" for (_, m) in models) ? "3.12" : "3.11"
+
 function _py_pyproject(package, distribution, title, version, license, forms, models)
-    dependencies = ["fastapi>=0.115", "pydantic>=2.7", "uvicorn>=0.30"]
+    dependencies = ["fastapi>=0.165.0", "pydantic>=2.9.0", "uvicorn>=0.30"]
     forms && push!(dependencies, "python-multipart>=0.0.9")
     kinds = Set(m.kind for (_, m) in models)
     "stan" in kinds && append!(dependencies, ["bridgestan==" * _PY_BRIDGESTAN_VERSION,
@@ -962,8 +1073,8 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
         "readme = \"README.md\"",
         "license = " * _toml_string(license),
         "license-files = [\"LICENSE\"]",
-        # nutpie needs Python 3.12.
-        "requires-python = " * _toml_string("stan" in kinds ? ">=3.12" : ">=3.10"),
+        # FastAPI needs Python 3.11 and nutpie needs Python 3.12.
+        "requires-python = " * _toml_string(">=" * _py_minimum_python(models)),
         "dependencies = [",
         ["    " * _toml_string(d) * "," for d in dependencies]...,
         "]",
@@ -975,7 +1086,7 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
         "packages = [" * join(_toml_string.([package; subpackages]), ", ") * "]",
         "",
         "[tool.setuptools.package-data]",
-        package * " = [\"openapi.json\"]",
+        package * " = [\"openapi.json\", \"py.typed\"]",
         ]
     for (name, m) in models
         data = [first(f) for f in m.files if !endswith(first(f), ".py")]
@@ -1043,6 +1154,8 @@ function _py_readme(title, version, package, distribution, env, license, copyrig
         "",
         "## Run it",
         "",
+        "Use Python " * _py_minimum_python(models) * " or later.",
+        "",
         "```sh",
         "pip install .",
         "uvicorn --factory $package.app:create_app",
@@ -1070,6 +1183,12 @@ function _py_readme(title, version, package, distribution, env, license, copyrig
         "`$package.models`, or dicts and lists that validate against them. Raise",
         "`$package.backend.CallerFault(status, message)` to answer the caller with an error.",
         "Tests and other Python code can pass a backend directly: `create_app(Models())`.",
+        "",
+        "An omitted input uses its default or `None`. Check for `None` before using it.",
+        "Only nullable schemas accept explicit nulls. Omitting an optional form passes",
+        "all its keywords with defaults or `None`. A supplied form must include every",
+        "required field. Responses omit unset fields and validate returned models,",
+        "including copies and models inside lists or dictionaries.",
         "",
         "| Operation | Method | Summary |",
         "|---|---|---|",
@@ -1210,7 +1329,8 @@ function python_service(document::Union{AbstractDict,NamedTuple}, dir::AbstractS
     end
     files = [
         joinpath(package, "__init__.py") => [header; ""; _py_docstring(name * " " * version * ", a generated FastAPI service.", 0)],
-        joinpath(package, "models.py") => _py_models_file(c, header, name),
+        joinpath(package, "py.typed") => String[],
+        joinpath(package, "models.py") => _py_models_file(c, header, name, ops),
         joinpath(package, "backend.py") => _py_backend_file(ops, header, name, env, model_calls),
         joinpath(package, "app.py") => _py_app_file(ops, header, name, version, openapi_url, docs_url, env),
         joinpath("tests", "test_contract.py") => _py_contract_test(header, package),

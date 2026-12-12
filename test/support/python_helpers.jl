@@ -1,13 +1,14 @@
 # A Python that has the generated service's dependencies: `PYTHONSERVICES_TEST_PYTHON`
 # (an error showing its import failure when it lacks them, since it was
 # chosen on purpose), else `python3` when it has them, else `nothing`.
-function service_python()
+function service_python(; typing=false)
     probe(py) = run_python(py, mktempdir(), "-c",
-        "import fastapi, pydantic, pytest, pycodestyle, httpx, python_multipart")
+        "import fastapi, pydantic, pytest, pycodestyle, httpx, python_multipart" *
+        (typing ? ", mypy" : ""))
     chosen = get(ENV, "PYTHONSERVICES_TEST_PYTHON", "")
     if !isempty(chosen)
         probed = probe(chosen)
-        probed.ok || error("PYTHONSERVICES_TEST_PYTHON=$chosen cannot import fastapi, pydantic, pytest, pycodestyle, httpx or python-multipart:\n$(probed.output)")
+        probed.ok || error("PYTHONSERVICES_TEST_PYTHON=$chosen needs test/requirements.txt:\n$(probed.output)")
         return chosen
     end
     py = Sys.which("python3")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- Validate returned Pydantic models after assignment or copying, including models in lists and dictionaries. Invalid responses return 500. Unset fields stay absent and aliases, explicit defaults and allowed nulls survive.
+- Include Python type information in wheels. Model attributes and backend arguments expose possible `None` values from omission while keeping the document's rules for explicit nulls.
+- Check form presence separately from required fields. Omitting an optional form passes the existing backend keywords with defaults or `None`. Generated contract tests compare `requestBody.required` for JSON and forms.
+- Distinguish an absent JSON body from literal `null`. Regenerated services require Python 3.11+, FastAPI 0.165.0+ and Pydantic 2.9.0+. Stan services still require Python 3.12+.
+
 ## 0.1.2
 
 - Keep optional and nullable independent in generated services. An optional property or parameter that the document does not declare nullable may be left out but is no longer typed `T | None`: FastAPI documents it as the document does, so the generated contract test passes, and a request sending `null` for it answers 422. Responses leave out every optional field the backend did not set (`response_model_exclude_unset`), instead of sending `null`, or its default where the document declares one; a backend returning `None` for a field that is not nullable fails response validation. Nullable and required fields, and request defaults, are unchanged.

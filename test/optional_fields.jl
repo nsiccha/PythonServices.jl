@@ -26,12 +26,29 @@ using TestItemRunner
         part = Dict("type" => "object", "properties" => Dict("name" => Dict("type" => "string")),
                     "required" => ["name"])
         ref = Dict("\$ref" => "#/components/schemas/Recipe")
+        function post(name, response; body=nothing)
+            operation = Dict{String,Any}("operationId" => name, "responses" => ok_response(response))
+            body === nothing || (operation["requestBody"] = body)
+            Dict("post" => operation)
+        end
+        json(schema, required) = Dict("required" => required,
+            "content" => Dict("application/json" => Dict("schema" => schema)))
+        # Body required defaults to false. When present it must have text.
+        form = Dict("content" => Dict("application/x-www-form-urlencoded" => Dict("schema" =>
+            Dict("type" => "object", "required" => ["text"], "properties" => Dict(
+                "text" => Dict("type" => "string"),
+                "level" => Dict("type" => "integer", "default" => 1),
+                "tags" => Dict("type" => "array", "items" => Dict("type" => "string")))))))
         Dict("openapi" => "3.1.0", "info" => Dict("title" => "Optional", "version" => "1.0.0"),
             "paths" => Dict(
-                "/recipe" => Dict("post" => Dict("operationId" => "recipe",
-                    "requestBody" => Dict("required" => true, "content" =>
-                        Dict("application/json" => Dict("schema" => ref))),
-                    "responses" => ok_response(ref))),
+                "/recipe" => post("recipe", ref; body=json(ref, true)),
+                "/copy" => post("_response_value", ref),
+                "/batch" => post("batch", Dict("type" => "array", "items" => ref)),
+                "/map" => post("mapping", Dict("type" => "object", "additionalProperties" => ref)),
+                "/optional" => post("optional", Dict("type" => "integer"); body=json(ref, false)),
+                "/nullable" => post("nullable", Dict("type" => "integer");
+                    body=json(Dict("type" => ["string", "null"]), true)),
+                "/form" => post("form", Dict("type" => "integer"); body=form),
                 "/search" => Dict("get" => Dict("operationId" => "search",
                     "parameters" => [
                         Dict("name" => "limit", "in" => "query", "required" => false,
@@ -51,31 +68,14 @@ using TestItemRunner
     end
 end
 
-@testitem "Optional fields and parameters are not made nullable" setup=[OptionalFieldFixtures] tags=[:unit] begin
+@testitem "Parameter and request body requirements must be valid" setup=[OptionalFieldFixtures] tags=[:unit] begin
     using PythonServices
+    invalid_body = optional_document()
+    invalid_body["paths"]["/recipe"]["post"]["requestBody"]["required"] = "yes"
     dir = mktempdir()
-    python_service(optional_document(), dir; package="optional_service", copyright="2026 Test Holder")
-    read_file(path...) = read(joinpath(dir, path...), String)
-
-    models = read_file("optional_service", "models.py")
-    # Optional, not nullable: may be left out, never null.
-    @test contains(models, "    total_time: int = Field(default=None)\n")
-    @test contains(models, "    from_: int = Field(default=None, alias=\"from\")\n")
-    @test contains(models, "    level: Literal[\"low\", \"high\"] = Field(default=None)\n")
-    @test contains(models, "    tags: list[str] = Field(default=None)\n")
-    @test contains(models, "    part: Part = Field(default=None)\n")
-    # Nullable as the document says, optional or required; defaults kept.
-    @test contains(models, "    note: str | None = Field(default=None)\n")
-    @test contains(models, "    rating: float | None\n")
-    @test contains(models, "    servings: int = Field(default=2)\n")
-
-    backend = read_file("optional_service", "backend.py")
-    @test contains(backend, "limit: int = None")
-    @test contains(backend, "tag: str = None")
-    @test contains(backend, "after: str | None = None")
-    @test contains(backend, "text: str = None")
-    app = read_file("optional_service", "app.py")
-    @test count("response_model_exclude_unset=True", app) == 3
+    @test_throws ArgumentError python_service(invalid_body, dir; package="refused",
+                                              copyright="2026 Test Holder")
+    @test isempty(readdir(dir))
 
     # A path parameter must be required, and `required` must be a boolean;
     # the document is refused before any file is written.
@@ -94,90 +94,44 @@ end
 
 @testitem "Generated services leave out optional fields and refuse null where the document does" setup=[PythonServiceFixtures, OptionalFieldFixtures] tags=[:unit] begin
     using PythonServices
-    python = service_python()
+    import JSON
+    python = service_python(; typing=true)
     if python === nothing
         @test_skip "Set PYTHONSERVICES_TEST_PYTHON to Python with the test requirements installed"
     else
         dir = mktempdir()
-        python_service(optional_document(), dir; package="optional_service", copyright="2026 Test Holder")
-        write(joinpath(dir, "tests", "test_optional.py"), """
-            from fastapi.testclient import TestClient
-
-            from optional_service.app import create_app
-            from optional_service.backend import Backend
-
-
-            class Echo(Backend):
-                def recipe(self, *, request):
-                    return request
-
-                def search(self, *, limit=None, tag=None, after=None):
-                    return [limit, tag, after]
-
-                def note(self, *, text=None):
-                    return -1 if text is None else len(text)
-
-
-            class Dicts(Backend):
-                def recipe(self, *, request):
-                    return {"title": "d", "rating": None, "part": {"name": "p"}}
-
-
-            class Nulls(Backend):
-                def recipe(self, *, request):
-                    return {"title": "d", "rating": None, "total_time": None}
-
-
-            def client(backend):
-                app = create_app(backend)
-                return TestClient(app, raise_server_exceptions=False)
-
-
-            MINIMAL = {"title": "t", "rating": None}
-
-
-            def test_fields_left_out_stay_out():
-                response = client(Echo()).post("/recipe", json=MINIMAL)
-                assert response.status_code == 200, response.text
-                assert response.json() == MINIMAL
-                response = client(Dicts()).post("/recipe", json=MINIMAL)
-                assert response.json() == {
-                    "title": "d", "rating": None, "part": {"name": "p"}
-                }
-
-
-            def test_given_fields_round_trip():
-                body = {
-                    "title": "t", "rating": 1.5, "total_time": 5, "from": 3,
-                    "level": "low", "tags": ["a"], "part": {"name": "p"},
-                    "note": None, "servings": 4,
-                }
-                response = client(Echo()).post("/recipe", json=body)
-                assert response.status_code == 200, response.text
-                assert response.json() == body
-
-
-            def test_null_only_where_the_document_allows_it():
-                request = dict(MINIMAL, total_time=None)
-                response = client(Echo()).post("/recipe", json=request)
-                assert response.status_code == 422
-                response = client(Nulls()).post("/recipe", json=MINIMAL)
-                assert response.status_code == 500
-
-
-            def test_optional_parameters():
-                echo = client(Echo())
-                assert echo.get("/search").json() == [None, None, None]
-                response = echo.get("/search", params={"limit": 3, "tag": "x"})
-                assert response.json() == [3, "x", None]
-                assert echo.post("/note", data={}).json() == -1
-                assert echo.post("/note", data={"text": "abc"}).json() == 3
-            """)
+        document = optional_document()
+        before = deepcopy(document)
+        python_service(document, dir; package="optional_service", copyright="2026 Test Holder")
+        @test document == before
+        @test JSON.parsefile(joinpath(dir, "optional_service", "openapi.json")) == before
+        cp(joinpath(@__DIR__, "support", "optional_fields.py"),
+           joinpath(dir, "tests", "test_optional.py"))
         for args in (("-m", "pycodestyle", "optional_service", "tests"),
+                     ("-m", "mypy", "optional_service"),
                      ("-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"))
             result = run_python(python, dir, args...)
             @test result.ok
             result.ok || println(result.output)
         end
+        write(joinpath(dir, "minutes.py"), """
+            from optional_service.models import Recipe
+
+            def minutes(recipe: Recipe) -> int:
+                return recipe.total_time + 1
+            """)
+        unchecked = run_python(python, dir, "-m", "mypy", "minutes.py")
+        @test !unchecked.ok && contains(unchecked.output, "[operator]")
+        write(joinpath(dir, "minutes.py"), """
+            from optional_service.models import Recipe
+
+            def minutes(recipe: Recipe) -> int:
+                if recipe.total_time is None:
+                    return 0
+                return recipe.total_time + 1
+            """)
+        guarded = run_python(python, dir, "-m", "mypy", "minutes.py")
+        @test guarded.ok
+        guarded.ok || println(guarded.output)
     end
 end
