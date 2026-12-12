@@ -64,7 +64,7 @@ using TestItemRunner
 
     @htmx struct PSApp
         "Status of the service."
-        @get index() = MIMEResponse("application/json", "{\"ok\":true}")
+        @get index()::JSONResponse{@NamedTuple{ok::Bool}} = (; ok=true)
         @get tree()::JSONResponse{PSNode} = PSNode("root", [PSNode("leaf", PSNode[])])
         "Save a note."
         @post note(; text::String = "", level::Int = 1)::JSONResponse{@NamedTuple{saved::Bool, level::Int}} =

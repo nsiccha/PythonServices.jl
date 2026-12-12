@@ -26,6 +26,8 @@ python_service(ApiV1, "service";
 
 The adapter uses `openapi(ApiV1)` and preserves the app's `OpenAPIRoutes` and `SwaggerRoutes` mount paths. HTMXObjects is optional; document-only generation does not load it.
 
+Declare JSON routes with `::JSONResponse{T}` and return the value. An untyped `MIMEResponse` can leave the response body out of OpenAPI. The generator treats a success without `content` as bodyless, including HTTP 200.
+
 ## Implement the backend
 
 Services generated with PythonServices 0.1.4 require Python 3.11+, FastAPI 0.165.0+ and Pydantic 2.14.4+. Services with models require Python 3.12+. Regenerate and reinstall the service to pick up generator changes.
