@@ -243,7 +243,7 @@ end
     @test !any(p -> occursin("runtime", p) || endswith(p, "setup.cfg"), generate_service(plain))
     plain_pyproject = read(joinpath(plain, "pyproject.toml"), String)
     @test !occursin("nutpie", plain_pyproject) && !occursin("bridgestan", plain_pyproject)
-    @test occursin("requires-python = \">=3.10\"", plain_pyproject)
+    @test occursin("requires-python = \">=3.11\"", plain_pyproject)
     # Without a Stan model, no BridgeStan in the image either.
     @test !occursin("bridgestan", lowercase(read(joinpath(plain, "Dockerfile"), String)))
 

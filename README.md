@@ -28,6 +28,8 @@ The adapter uses `openapi(ApiV1)` and preserves the app's `OpenAPIRoutes` and `S
 
 ## Implement the backend
 
+Services generated with PythonServices 0.1.3 require Python 3.11+, FastAPI 0.165.0+ and Pydantic 2.9.0+. Stan services require Python 3.12+. Regenerate and reinstall the service to pick up generator changes.
+
 Generation writes `<package>/{models,backend,app}.py`, the original document, `pyproject.toml`, a Dockerfile, a README, a license, and `tests/test_contract.py`. Override the keyword-only methods of `Backend` in your own module, then set `MY_SERVICE_BACKEND=module:ClassName`. Unimplemented methods answer HTTP 501. `CallerFault(status, message)` returns a caller-facing error.
 
 ```sh
@@ -40,6 +42,13 @@ uvicorn my_service.app:create_app --factory
 Generated Python uses at most 79 columns. The default output license is GPL-3.0-or-later; `license="GPL-3.0-only"` and `license="MIT"` are also supported. The Julia package itself is MIT-licensed.
 
 Request parameter names that collide with generated bindings (`self`, `backend`, and `unimplemented`) gain a trailing underscore in Python, with a numeric suffix if needed for uniqueness. Their query, path, and form names stay unchanged. This correction requires PythonServices 0.1.1 or later.
+
+### Missing values and explicit nulls
+
+- An omitted property or parameter takes its declared default, or `None` if it has none. Generated wheels include `py.typed`. Check for `None` before using a value whose type includes it. For Pydantic models, `model_fields_set` distinguishes an omitted field from one explicitly supplied.
+- A required body must be present. A JSON body or property accepts `null` only if its schema permits it. Invalid requests return 422 before the backend runs.
+- A supplied URL-encoded form must include all required fields. Omitting an optional form passes every form keyword to the backend with its default or `None`.
+- Responses omit unset fields and preserve supplied values, including explicit defaults and allowed nulls. Invalid model values cause HTTP 500 even after assignment or `model_copy(update=...)`.
 
 ## Statistical models
 

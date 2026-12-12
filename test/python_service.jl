@@ -9,7 +9,8 @@ using TestItemRunner
     @test relative == sort!([".dockerignore", "Dockerfile", "LICENSE", "README.md", "pyproject.toml",
         joinpath("ps_service", "__init__.py"), joinpath("ps_service", "app.py"),
         joinpath("ps_service", "backend.py"), joinpath("ps_service", "models.py"),
-        joinpath("ps_service", "openapi.json"), joinpath("tests", "test_contract.py")])
+        joinpath("ps_service", "openapi.json"), joinpath("ps_service", "py.typed"),
+        joinpath("tests", "test_contract.py")])
     read_file(path...) = read(joinpath(dir, path...), String)
 
     # Every Python file carries the license notice and the copyright line.
@@ -21,6 +22,8 @@ using TestItemRunner
     @test startswith(read_file("LICENSE"), "                    GNU GENERAL PUBLIC LICENSE")
     @test contains(read_file("pyproject.toml"), "license = \"GPL-3.0-or-later\"")
     @test contains(read_file("pyproject.toml"), "\"python-multipart>=0.0.9\"")   # `note` takes a form
+    @test contains(read_file("pyproject.toml"), "\"fastapi>=0.165.0\"")
+    @test contains(read_file("pyproject.toml"), "\"pydantic>=2.9.0\"")
     # The image runs the installed package as an unprivileged user, so files
     # copied with the build host's modes (0600 under umask 077) stay readable.
     @test contains(read_file("Dockerfile"), "RUN chmod -R a+rX /tmp/service \\\n    && pip install --no-cache-dir /tmp/service")
@@ -51,11 +54,11 @@ using TestItemRunner
     app = read_file("ps_service", "app.py")
     @test contains(app, "OPENAPI_URL = \"/openapi\"\nDOCS_URL = \"/docs\"\n")
     @test !contains(app, "operation_id=\"docs\"") && !contains(app, "operation_id=\"openapi\"")
-    @test contains(app, "    def index() -> Any:\n        return backend.index()\n")
+    @test contains(app, "    def index() -> Any:\n        return _response_value(backend.index())\n")
     @test contains(app, "        kenn: Annotated[str, Path(description=\"the probe's id\")],\n")
     @test contains(app, "        k: Annotated[float, Query(description=\"threshold multiple\")] = 3.0,\n")
-    @test contains(app, "        level: Annotated[int, Form()] = 1,\n")
-    @test contains(app, "    ) -> list[PSAlarm]:\n        return backend.alarms(kenn=kenn, k=k)\n")
+    @test contains(app, "        _form: Annotated[NoteForm | None, Form()] = None,\n")
+    @test contains(app, "    ) -> list[PSAlarm]:\n        return _response_value(backend.alarms(kenn=kenn, k=k))\n")
 
     backend = read_file("ps_service", "backend.py")
     @test contains(backend, "ENVIRONMENT_VARIABLE = \"PS_SERVICE_BACKEND\"")
@@ -86,6 +89,9 @@ end
         append!(too_long, filter(line -> length(line) > 79, H._py_field_lines(field)))
     end
     @test isempty(too_long)
+    lines = ["                longer_field_name="]
+    H._py_append!(lines, H._PyFormValue("longer_field_name", "None"), 16; tail=1)
+    @test all(line -> length(line) <= 79, lines)
     # A long docstring wraps; an unbreakable one becomes concatenated literals.
     for text in (repeat("word ", 60), "https://example.com/" * repeat("x", 120))
         @test all(line -> length(line) <= 79, H._py_docstring(text, 4))
