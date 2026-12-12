@@ -3,7 +3,7 @@
 # chosen on purpose), else `python3` when it has them, else `nothing`.
 function service_python(; typing=false)
     probe(py) = run_python(py, mktempdir(), "-c",
-        "import fastapi, pydantic, pytest, pycodestyle, httpx, python_multipart" *
+        "import fastapi, pydantic, pytest, pycodestyle, httpx2, python_multipart" *
         (typing ? ", mypy" : ""))
     chosen = get(ENV, "PYTHONSERVICES_TEST_PYTHON", "")
     if !isempty(chosen)

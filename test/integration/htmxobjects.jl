@@ -64,7 +64,7 @@ using TestItemRunner
 
     @htmx struct PSApp
         "Status of the service."
-        @get index() = MIMEResponse("application/json", "{\"ok\":true}")
+        @get index()::JSONResponse{@NamedTuple{ok::Bool}} = (; ok=true)
         @get tree()::JSONResponse{PSNode} = PSNode("root", [PSNode("leaf", PSNode[])])
         "Save a note."
         @post note(; text::String = "", level::Int = 1)::JSONResponse{@NamedTuple{saved::Bool, level::Int}} =
@@ -87,7 +87,7 @@ end
     import PythonServices, JSON
     python = service_python()
     if python === nothing
-        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
+        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx2 and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
     else
         dir = mktempdir()
         generate_service(dir)
@@ -114,7 +114,7 @@ end
             @test response.status == 200
             answers[method * " " * target] = String(response.body)
         end
-        write(joinpath(dir, "julia_answers.json"), HTMXObjects._schema_json_encode(answers))
+        write(joinpath(dir, "julia_answers.json"), JSON.json(answers))
         write(joinpath(dir, "fixture_backend.py"), """
             from ps_service.backend import Backend, CallerFault
 

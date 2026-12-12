@@ -64,8 +64,14 @@ using TestItemRunner
         "encoding" => "value", "fields" => [],
         "computed" => Dict{String,Any}("rule" => "size", "of" => of, "component" => component, "axis" => 1))
     value(name) = Dict{String,Any}("name" => name, "supplied" => true, "encoding" => "value", "fields" => [])
-    output(name, generative) = Dict{String,Any}("name" => name, "generative" => generative)
+    output(name, generative, block="generated_quantities", dims=[3]) =
+        Dict{String,Any}("name" => name, "generative" => generative, "block" => block,
+                         "dims" => dims, "fields" => [])
+    import SHA
     const INTERFACE = Dict{String,Any}(
+        "format" => "stanblocks-interface/2", "source_sha256" => bytes2hex(SHA.sha256(STAN)),
+        "runtime_metadata" => Dict("provider" => "bridgestan", "python_method" => "output_metadata",
+                                   "format" => "bridgestan-output-metadata/1"),
         "data" => [size_of("y_n", "y"), value("y"), size_of("x_n", "x"), value("x"),
             size_of("z_mem_n", "z", ["mem"]), size_of("z_ends_n", "z", ["ends"]),
             Dict{String,Any}("name" => "z", "supplied" => true, "encoding" => "ragged",
@@ -73,10 +79,12 @@ using TestItemRunner
                 "fields" => [merge(value("mem"), Dict{String,Any}("key" => "1")),
                              merge(value("ends"), Dict{String,Any}("key" => "2"))])],
         "parameters" => ["alpha", "sigma"],
-        "outputs" => [output("alpha", "posterior"), output("sigma", "posterior"),
-            output("y_gen", "draw"), output("y_mean", "draw"), output("grid", "draw"),
-            output("y_likelihood", "pointwise_loglik"),
-            output("z_likelihood", "pointwise_loglik")])
+        "outputs" => [output("alpha", "posterior", "parameters", []),
+            output("sigma", "posterior", "parameters", []),
+            output("mu", "derived", "transformed_parameters"),
+            output("y_gen", "draw"), output("y_likelihood", "pointwise_loglik"),
+            output("z_likelihood", "pointwise_loglik"), output("y_mean", "draw"),
+            output("grid", "draw", "generated_quantities", [2, 3])])
 
     const JAX = """
         import jax
@@ -92,6 +100,10 @@ using TestItemRunner
 
         def prepare_data(x, y):
             return {"x": np.asarray(x, dtype=np.float64), "y": np.asarray(y, dtype=np.float64)}
+
+
+        def dimension(prepared):
+            return DIMENSION
 
 
         def log_likelihood(unconstrained, x, y):
@@ -215,20 +227,19 @@ end
     @test occursin("self.jaxm = JaxModel(__package__ + \".jaxm.model\")", runtime)
     @test read_file("ps_service/runtime/stanm/model.stan") == PythonModelFixtures.STAN
     pyproject = read_file("pyproject.toml")
-    for dependency in ("bridgestan==2.9.0", "nutpie[stan]==0.16.11", "jax>=0.4.30", "numpyro>=0.15", "scipy>=1.11")
+    for dependency in (PythonServices._PY_BRIDGESTAN, "nutpie[stan]==0.16.11", "jax>=0.12.1", "numpyro>=0.22.0", "scipy>=1.18.1")
         @test occursin("\"$dependency\"", pyproject)
     end
     # Both runtimes need numpy; it is listed once.
-    @test count("\"numpy>=1.26\"", pyproject) == 1
+    @test count("\"numpy>=2.5.5\"", pyproject) == 1
     @test occursin("requires-python = \">=3.12\"", pyproject)
     @test occursin("packages = [\"ps_service\", \"ps_service.runtime\", \"ps_service.runtime.jaxm\", \"ps_service.runtime.stanm\"]", pyproject)
     @test occursin("\"ps_service.runtime.stanm\" = [\"model.stan\", \"interface.json\"]", pyproject)
     dockerfile = read_file("Dockerfile")
-    @test occursin("ARG BRIDGESTAN_VERSION=2.9.0", dockerfile)
-    @test occursin("ENV BRIDGESTAN=/opt/bridgestan/bridgestan-\${BRIDGESTAN_VERSION}", dockerfile)
-    @test occursin("releases/download/v\${BRIDGESTAN_VERSION}/bridgestan-\${BRIDGESTAN_VERSION}.tar.gz", dockerfile)
+    @test occursin("get_bridgestan_path()", dockerfile)
+    @test occursin("ENV BRIDGESTAN=/opt/bridgestan", dockerfile)
     @test occursin("python -m ps_service.runtime", dockerfile)
-    @test occursin("chmod -R a+rX /opt/bridgestan", dockerfile)
+    @test occursin("chmod -R a+rX /opt/.bridgestan", dockerfile)
     # No CmdStan anywhere (user decisions 1g9p2nw, 0i2b1wr).
     @test !any(p -> occursin("cmdstan", lowercase(read(p, String))), written)
     readme = read_file("README.md")
@@ -261,7 +272,7 @@ end
     using PythonServices
     python = service_python()
     if python === nothing
-        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
+        @test_skip "no Python with fastapi, pydantic, pytest, pycodestyle, httpx2 and python-multipart (set PYTHONSERVICES_TEST_PYTHON)"
     else
         dir = mktempdir()
         generate_service(dir; models=demo_models())
@@ -290,10 +301,36 @@ end
 @testitem "the models CI job installs the releases python_service pins" tags=[:unit] begin
     using PythonServices
     workflow = read(joinpath(pkgdir(PythonServices), ".github", "workflows", "test.yml"), String)
-    @test occursin("BRIDGESTAN_VERSION: '$(PythonServices._PY_BRIDGESTAN_VERSION)'", workflow)
-    @test occursin("NUTPIE_VERSION: '$(PythonServices._PY_NUTPIE_VERSION)'", workflow)
-    @test occursin("\"bridgestan==\$BRIDGESTAN_VERSION\" \"nutpie[stan]==\$NUTPIE_VERSION\"", workflow)
+    requirements = read(joinpath(pkgdir(PythonServices), "test", "requirements-models.txt"), String)
+    @test occursin(PythonServices._PY_BRIDGESTAN, requirements)
+    @test occursin("nutpie[stan]==$(PythonServices._PY_NUTPIE_VERSION)", requirements)
+    @test occursin("pip install --upgrade -r test/requirements-models.txt", workflow)
     @test !occursin("cmdstan", lowercase(workflow))
+end
+
+# No model compilation or evaluation. Exercise the optional extension's
+# schema and the JSON values used by generated reference tests.
+@testitem "Stan output records in schemas and reference draws" tags=[:models] begin
+    using PythonServices
+    if Base.find_package("StanBlocks") === nothing
+        @test_skip "StanBlocks is not in this test environment"
+    else
+        using StanBlocks
+        ext = Base.get_extension(PythonServices, :PythonServicesStanBlocksExt)
+        output(name, type, dims=Int[], fields=[]) = Dict(
+            "name" => name, "type" => type, "dims" => dims, "fields" => fields)
+        scalar = output("v", "real")
+        empty_grid = output("empty", "matrix", [3, 0])
+        cov = output("cov", "cov_matrix", [2, 2])
+        entry = output("records", "ntup", [2], [scalar, empty_grid, cov])
+        schema = ext._sb_output(entry).schema
+        @test schema["items"]["required"] == ["cov", "empty", "v"]
+        @test schema["items"]["properties"]["cov"]["items"]["items"]["type"] == "number"
+        @test ext._sb_width(entry) == 10
+        @test ext._sb_nested(1:10, entry) == [
+            Dict("v" => i, "empty" => [[], [], []], "cov" => [[i+1, i+3], [i+2, i+4]]) for i in [1, 6]]
+        @test ext._sb_nested([], output("records", "ntup", [0], [scalar, empty_grid])) == []
+    end
 end
 
 # The extensions on StanBlocks and ReactiveKernelsPPL need those packages,

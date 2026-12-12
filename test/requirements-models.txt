@@ -1,6 +1,6 @@
 -r requirements.txt
-bridgestan==2.9.0
+bridgestan @ https://github.com/nsiccha/bridgestan/archive/d2c7932abca1d4340a544b39a8fcf706e24d9171.tar.gz#subdirectory=python
 nutpie[stan]==0.16.11
-jax
-numpyro
-scipy
+jax>=0.12.1
+numpyro>=0.22.0
+scipy>=1.18.1
