@@ -47,10 +47,19 @@ _sb_element(type) = Dict{String,Any}("type" => type == "int" ? "integer" : "numb
 const _SB_SQUARE = ("cov_matrix", "corr_matrix", "cholesky_factor_corr", "cholesky_factor_cov")
 _sb_depth(entry) = length(entry["size"]) + (entry["type"] in _SB_SQUARE ? 1 : 0)
 
-function _sb_output(o)
-    isempty(o["fields"]) || throw(ArgumentError(
-        "python_service: the model output $(o["name"]) is a tuple, which has no Python runtime yet"))
-    _PyModelVar(o["name"], _py_nested_schema(_sb_element(o["type"]), length(o["dims"])))
+_sb_output(o) = _PyModelVar(o["name"], _sb_output_schema(o))
+
+# The interface fixes rank and record labels. The bound instance supplies
+# the lengths of those axes when the generated service handles a request.
+function _sb_output_schema(o)
+    fields = o["fields"]
+    element = if isempty(fields)
+        _sb_element(o["type"])
+    else
+        properties = Dict(f["name"] => _sb_output_schema(f) for f in fields)
+        PythonServices._py_object_schema("Stan tuple", properties)
+    end
+    _py_nested_schema(element, length(o["dims"]))
 end
 
 # Draws and the pointwise log likelihoods the compiled Julia model gives at
@@ -67,9 +76,8 @@ function _sb_reference(d, interface, likelihoods, draws)
         flat = BridgeStan.param_constrain(model, u)
         offset = 0
         for p in interface["parameters"]
-            dims = Int.(outputs[p]["dims"])
-            n = prod(dims; init=1)
-            push!(values[p], _sb_nested(flat[offset+1:offset+n], dims))
+            n = _sb_width(outputs[p])
+            push!(values[p], _sb_nested(view(flat, offset+1:offset+n), outputs[p]))
             offset += n
         end
     end
@@ -77,8 +85,7 @@ function _sb_reference(d, interface, likelihoods, draws)
     log_likelihood = Dict{String,Any}()
     for v in likelihoods
         all_draws = getproperty(found, Symbol(v.name))
-        dims = Int.(outputs[v.name]["dims"])
-        log_likelihood[v.name] = [_sb_nested(all_draws isa AbstractMatrix ? all_draws[:, k] : all_draws, dims)
+        log_likelihood[v.name] = [_sb_nested(all_draws isa AbstractMatrix ? all_draws[:, k] : all_draws, outputs[v.name])
                                   for k in 1:draws]
     end
     encoded = JSON.parse(stan_data_json(d.model))
@@ -86,8 +93,30 @@ function _sb_reference(d, interface, likelihoods, draws)
     (; data, draws=values, log_likelihood)
 end
 
-# A column-major flat value of shape `dims` as nested rows.
-_sb_nested(flat, dims) = isempty(dims) ? only(flat) : _sb_rows(reshape(collect(flat), dims...))
+# Julia references use exactly the export binding. For a tuple each
+# element contains the flat coordinates of its fields in declaration order.
+_sb_cells(o) = prod(Int, o["dims"]; init=1)
+_sb_width(o) = _sb_cells(o) * (isempty(o["fields"]) ? 1 : sum(_sb_width, o["fields"]))
+
+function _sb_nested(flat, o)
+    fields = o["fields"]
+    cells = if isempty(fields)
+        collect(flat)
+    else
+        widths = _sb_width.(fields)
+        offset = 0
+        map(1:_sb_cells(o)) do _
+            record = Dict{String,Any}()
+            for (f, width) in zip(fields, widths)
+                record[f["name"]] = _sb_nested(view(flat, offset+1:offset+width), f)
+                offset += width
+            end
+            record
+        end
+    end
+    isempty(o["dims"]) ? only(cells) : _sb_rows(reshape(cells, Int.(o["dims"])...))
+end
+
 _sb_rows(A::AbstractArray) = ndims(A) == 0 ? A[] : [_sb_rows(selectdim(A, 1, i)) for i in axes(A, 1)]
 
 # The request value of data the program reads in the encoded form.

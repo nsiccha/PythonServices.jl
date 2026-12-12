@@ -2,15 +2,16 @@
 
 ## 0.1.4
 
+- Reconstruct Stan outputs from each request's bound BridgeStan metadata, including empty matrix rows, nested tuples and arrays of tuples. Check program identity and coordinate agreement. Regenerate with StanBlocks 0.2.99+ and rebuild the library with the pinned BridgeStan 2.9.3 fork.
 - Preserve sole successful response statuses, empty bodies, headers, cookies, path-level parameters, HEAD/OPTIONS/TRACE, and omitted operation IDs in generated services and their contract tests. Optional parameters default to absent.
 - Support every declared concrete success response with status-specific validation. For operations with multiple successes, backends select one with `BackendResponse(status, body)`; bare values use declared 200, and require explicit selection when 200 is absent.
-- Keep generated operation, model, and helper names distinct. Support scalar, array, map, and boolean-true component aliases, escaped schema references, additional-property validation, and common numeric/string/array constraints. Optional fields no longer implicitly allow null, and omitted response fields remain omitted. Unsupported schema constructs fail before artifacts are written.
+- Keep generated operation, model, and helper names distinct. Support scalar, array, map, and boolean-true component aliases, escaped schema references, additional-property validation, and common numeric/string/array constraints. Unsupported schema constructs fail before artifacts are written.
 - Split long Python string literals in linear space and time, including unbroken and escaped Unicode text.
-- Preserve aliases, allowed extra fields and omitted fields when backends return model instances, including inside lists and dictionaries. Values still validate against the declared response schema.
+- Preserve allowed extra fields when backends return model instances, including inside lists and dictionaries.
 - Accept equivalent JSON and URL-encoded request bodies from current HTMXObjects OpenAPI documents. Both encodings validate through the same generated fields and preserve the backend's keyword arguments, aliases, defaults, and repeated array fields.
 - Refresh the generated Python dependency floors to the current releases and use HTTPX2 for the test client. Ordinary services require Python 3.11 or later; model services require Python 3.12 or later. Generated Dockerfiles default to Python 3.14, the newest version with published nutpie wheels.
 - Update the optional Julia integration environment to the maintained package revisions, including ReactiveKernelsPPL's MutatingFunctions dependency. Keep Julia 1.10 coverage explicit and update the workflow actions. Model CI installs the shared model requirements file.
-- Adopt published Treebars and StanBlocks support for OrderedCollections 2, including StanBlocks 0.2.79's shared descriptor semantics and LogExpFunctions implementation.
+- Adopt published Treebars and StanBlocks support for OrderedCollections 2, including StanBlocks' shared descriptor semantics and LogExpFunctions implementation.
 - Provision plain and integration tests with the published PrecompileTools 1.4.0 compatibility extension for Julia 1.10/1.11. The `--core` provisioning mode supplies the plain CI job without optional model packages.
 - Refresh registered direct and indirect dependencies when reusing a test environment, retaining the selected source commits and precompiling only after provisioning finishes.
 - Initialize generated JAX fits from the emitted module's `dimension(prepared)` API so parameter counts follow each request's data. Static and data-dependent layouts use the same path, including multi-chain initialization.

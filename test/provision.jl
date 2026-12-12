@@ -22,7 +22,7 @@ integrations && append!(sources, [
     ("Treebars.jl", "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"), # main; OrderedCollections 2
     ("ReactiveKernels.jl", "e507cb3542f4f04ace880926a24c82cb17e10a9d"), # main
     ("MutatingFunctions.jl", "78b9162896f1ad5cb88e7600cd99540cb2926a8f"), # main
-    ("StanBlocks.jl", "23c9736920ef3a34f8731568ccc86ef0a4f2861b"), # devibe; OrderedCollections 2
+    ("StanBlocks.jl", "424e474104683df21a99f0fb50aebfc8e70a4ce7"), # devibe; stanblocks-interface/2
 ])
 specs = [PackageSpec(path=dirname(@__DIR__))]
 for (repository, revision) in sources
@@ -40,7 +40,7 @@ end
 Pkg.activate(environment)
 withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
     Pkg.develop(specs)
-    Pkg.add(["Test", "TestItemRunner", "JSON", "Dates", "TOML"])
+    Pkg.add(["Test", "TestItemRunner", "JSON", "Dates", "TOML", "SHA"])
     # Reused environments must refresh indirect registered dependencies too.
     # The developed checkouts retain the exact source revisions above.
     Pkg.update(; mode=Pkg.PKGMODE_MANIFEST)

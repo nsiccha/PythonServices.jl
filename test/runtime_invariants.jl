@@ -15,12 +15,7 @@ using TestItemRunner
             ["stm" => (; kind="stan"), "jxm" => (; kind="jax")], ["stan", "jax"]), "\n"))
         write(joinpath(runtime, "stan_model.py"), PythonServices._PY_STAN_RUNTIME)
         write(joinpath(runtime, "jax_model.py"), PythonServices._PY_JAX_RUNTIME)
-        write(joinpath(runtime, "stm", "interface.json"), """
-            {"parameters": ["a", "b"], "data": [], "outputs": [
-                {"name": "prediction", "generative": "draw"},
-                {"name": "likelihood", "generative": "pointwise_loglik"}
-            ]}
-            """)
+        write(joinpath(runtime, "stm", "model.stan"), "")
         script = joinpath(dir, "check.py")
         write(script, RUNTIME_CHECKS)
         python = get(ENV, "PYTHONSERVICES_TEST_PYTHON", something(Sys.which("python3"), "python3"))
@@ -34,6 +29,8 @@ import copy
 import importlib
 import importlib.util
 import itertools
+import hashlib
+import json
 import sys
 import threading
 import types
@@ -74,6 +71,22 @@ serial = itertools.count()
 root = Path(__file__).parent / "runtime"
 
 
+outputs = [
+    dict(name=name, generative=role, dims=[], fields=[],
+         block="parameters" if role == "posterior" else "generated_quantities")
+    for name, role in (("a", "posterior"), ("b", "posterior"),
+                       ("prediction", "draw"), ("likelihood", "pointwise_loglik"))
+]
+metadata_format = "bridgestan-output-metadata/1"
+interface = dict(
+    format="stanblocks-interface/2", source_sha256=hashlib.sha256(b"").hexdigest(),
+    runtime_metadata=dict(provider="bridgestan", format=metadata_format,
+                          python_method="output_metadata"),
+    data=[], parameters=["a", "b"], outputs=outputs,
+)
+(root / "stm" / "interface.json").write_text(json.dumps(interface))
+
+
 def load_runtime():
     # Each case starts with a genuinely cold service cache.
     name = f"runtime_fixture_{next(serial)}"
@@ -85,6 +98,12 @@ def load_runtime():
 
 
 class Instance:
+    def output_metadata(self):
+        return dict(format=metadata_format, outputs=[
+            dict(name=o["name"], block=o["block"], type={"name": "real"})
+            for o in outputs
+        ])
+
     def new_rng(self, seed):
         return seed
 
@@ -238,4 +257,18 @@ end
     result.ok || println(result.output)
     @test result.ok
     @test occursin("Ran 4 tests", result.output)
+end
+
+@testitem "Stan output shapes follow the request binding" setup=[PythonServiceFixtures] tags=[:unit] begin
+    using PythonServices
+    python = get(ENV, "PYTHONSERVICES_TEST_PYTHON", something(Sys.which("python3"), "python3"))
+    script = joinpath(@__DIR__, "support", "stan_shapes.py")
+    mktempdir() do dir
+        runtime = joinpath(dir, "stan_model.py")
+        write(runtime, PythonServices._PY_STAN_RUNTIME)
+        result = run_python(python, dir, "-I", script, runtime)
+        result.ok || println(result.output)
+        @test result.ok
+        @test occursin("Ran 7 tests", result.output)
+    end
 end

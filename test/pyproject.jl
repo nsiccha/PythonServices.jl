@@ -24,7 +24,7 @@ using TestItemRunner
             @test startswith(text, "# SPDX-License-Identifier: GPL-3.0-or-later\n")
 
             packaging = metadata["tool"]["setuptools"]
-            @test packaging["package-data"]["metadata_api"] == ["openapi.json"]
+            @test packaging["package-data"]["metadata_api"] == ["openapi.json", "py.typed"]
             for package in packaging["packages"]
                 @test isdir(joinpath(dir, split(package, '.')...))
             end

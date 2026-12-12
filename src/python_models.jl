@@ -16,7 +16,9 @@
 # installs, which must agree) and the nutpie release a Stan program runs with.
 # The runtime builds nutpie's model from the compiled library the way
 # `nutpie.compile_stan_model` does, so a new nutpie needs its runtime checked.
-const _PY_BRIDGESTAN_VERSION = "2.9.0"
+# This fork's 2.9.3 Python package pins its matching native sources.
+const _PY_BRIDGESTAN = "bridgestan @ https://github.com/nsiccha/bridgestan/archive/" *
+    "d2c7932abca1d4340a544b39a8fcf706e24d9171.tar.gz#subdirectory=python"
 const _PY_NUTPIE_VERSION = "0.16.11"
 
 # One named value of a model: a data input, a parameter, an output. `schema`
@@ -205,6 +207,7 @@ transformed parameters and generated quantities are computed from the
 request's data.
 \"\"\"
 
+import hashlib
 import json
 import secrets
 import threading
@@ -232,6 +235,8 @@ class StanModel:
         self.directory = Path(directory)
         text = (self.directory / "interface.json").read_text(encoding="utf-8")
         self.interface = json.loads(text)
+        source = (self.directory / "model.stan").read_bytes()
+        check_interface(self.interface, source)
         self._library: Path | None = None
         self._nutpie_library: Any = None
         self._lock = threading.Lock()
@@ -311,6 +316,8 @@ class StanModel:
     ) -> dict[str, list]:
         \"\"\"Draws of the parameters given `data` (nutpie's NUTS).\"\"\"
         encoded = self.data(data)
+        model = self.instance(encoded)
+        layout = OutputLayout(model, self.interface, parameters_only=True)
         trace = nutpie.sample(
             self.sampled(encoded),
             draws=samples,
@@ -321,14 +328,10 @@ class StanModel:
             progress_bar=False,
             store_unconstrained=True,
         )
-        model = self.instance(encoded)
         unconstrained = np.asarray(trace.sample_stats["unconstrained_draw"])
-        columns = model.param_names()
         found: dict[str, list] = {name: [] for name in self.parameters}
-        for theta in unconstrained.reshape(-1, model.param_unc_num()):
-            values = named(columns, model.param_constrain(theta))
-            for name in self.parameters:
-                found[name].append(values.get(name, []))
+        for theta in unconstrained.reshape(chains * samples, -1):
+            layout.append(found, model.param_constrain(theta))
         return found
 
     def predict(
@@ -363,74 +366,189 @@ class StanModel:
         if count == 0:
             return found
         model = self.instance(self.data(data))
+        layout = OutputLayout(model, self.interface)
         if seed is None:
             seed = secrets.randbits(31)
         rng = model.new_rng(seed)
-        parameters = model.param_names()
-        columns = model.param_names(include_tp=True, include_gq=True)
         for k in range(count):
-            theta = model.param_unconstrain(
-                np.array([at_draw(draws, name, k) for name in parameters])
+            theta = model.param_unconstrain(layout.draw(draws, k))
+            flat = model.param_constrain(
+                theta, include_tp=True, include_gq=True, rng=rng
             )
-            values = named(
-                columns,
-                model.param_constrain(
-                    theta, include_tp=True, include_gq=True, rng=rng
-                ),
-            )
-            for name in outputs:
-                found[name].append(values.get(name, []))
+            layout.append(found, flat)
         return found
 
 
-def indices(column: str) -> tuple[str, list[int]]:
-    \"\"\"The value and the indices (from 1) of a column, `a.2.1`.\"\"\"
-    name, *rest = column.split(".")
-    if not all(part.isdigit() for part in rest):
-        raise ValueError(f"no Python value for the Stan output {column}")
-    return name, [int(part) for part in rest]
+FORMAT = "bridgestan-output-metadata/1"
 
 
-def named(columns: list[str], flat: Any) -> dict[str, Any]:
-    \"\"\"The values of `flat` by name, arrays as nested lists.
-
-    A value of size zero has no columns, so it is missing here.
-    \"\"\"
-    shapes: dict[str, list[int]] = {}
-    cells = []
-    for column, value in zip(columns, flat):
-        name, place = indices(column)
-        shape = shapes.setdefault(name, [0] * len(place))
-        shapes[name] = [max(n, i) for n, i in zip(shape, place)]
-        cells.append((name, place, float(value)))
-    found: dict[str, Any] = {
-        name: filled(shape) for name, shape in shapes.items()
-    }
-    for name, place, value in cells:
-        if not place:
-            found[name] = value
-            continue
-        row = found[name]
-        for i in place[:-1]:
-            row = row[i - 1]
-        row[place[-1] - 1] = value
-    return found
+def check_interface(interface, source):
+    if interface.get("format") != "stanblocks-interface/2":
+        raise ValueError("regenerate with StanBlocks 0.2.99 or later")
+    if interface.get("source_sha256") != hashlib.sha256(source).hexdigest():
+        raise ValueError("interface.json does not match model.stan")
+    requirement = interface.get("runtime_metadata")
+    if not (
+        isinstance(requirement, dict)
+        and requirement.get("provider") == "bridgestan"
+        and requirement.get("python_method") == "output_metadata"
+        and requirement.get("format") == FORMAT
+    ):
+        raise ValueError("unsupported Stan runtime metadata requirement")
 
 
-def filled(shape: list[int]) -> Any:
-    \"\"\"Nested lists of `shape`.\"\"\"
-    if not shape:
-        return None
-    return [filled(shape[1:]) for _ in range(shape[0])]
-
-
-def at_draw(draws: dict[str, list], column: str, k: int) -> float:
-    \"\"\"The value of the column `column` in the `k`-th draw.\"\"\"
-    name, place = indices(column)
-    value = draws[name][k]
-    for i in place:
-        value = value[i - 1]
+def size(node, key):
+    value = node.get(key)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"invalid Stan {key}: {value!r}")
     return value
+
+
+def shape(spec, node):
+    \"\"\"Match physical axes and ordered field labels, even under empty axes.\"\"\"
+    axes = []
+    while isinstance(node, dict) and node.get("name") == "array":
+        axes.append(size(node, "length"))
+        node = node.get("element_type")
+    kind = node.get("name") if isinstance(node, dict) else None
+    if kind == "matrix":
+        axes.extend((size(node, "rows"), size(node, "cols")))
+    elif kind == "vector":
+        axes.append(size(node, "length"))
+    elif kind not in ("real", "int", "tuple"):
+        raise ValueError(f"unsupported Stan output type {kind!r}")
+    # Only the rank is static. Sizes at export belong to another binding.
+    dims = spec.get("dims")
+    fields = spec.get("fields")
+    if not isinstance(dims, list) or len(axes) != len(dims):
+        raise ValueError(f"Stan output rank mismatch for {spec['name']}")
+    if not isinstance(fields, list) or bool(fields) != (kind == "tuple"):
+        raise ValueError(f"Stan tuple mismatch for {spec['name']}")
+    children = {}
+    if fields:
+        types = node.get("element_types")
+        if (not isinstance(types, list) or len(types) != len(fields)
+                or size(node, "num_elements") != len(fields)):
+            raise ValueError("Stan tuple arity mismatch")
+        for i, (field, child) in enumerate(zip(fields, types), 1):
+            label = field.get("name")
+            if (not isinstance(label, str) or not label or label in children
+                    or field.get("key") != str(i)):
+                raise ValueError(f"invalid Stan tuple field {i}")
+            children[label] = shape(field, child)
+    return axes, children
+
+
+def coordinates(name, layout, positions, axis=0):
+    \"\"\"Build nested lists and records with flat column indices as leaves.\"\"\"
+    axes, children = layout
+    if axis < len(axes):
+        return [
+            coordinates(f"{name}.{i + 1}", layout, positions, axis + 1)
+            for i in range(axes[axis])
+        ]
+    if children:
+        return {
+            key: coordinates(f"{name}:{i}", child, positions)
+            for i, (key, child) in enumerate(children.items(), 1)
+        }
+    if name not in positions:
+        raise ValueError(f"missing Stan coordinate {name}")
+    return positions.pop(name)
+
+
+def unpack(tree, flat):
+    if isinstance(tree, list):
+        return [unpack(item, flat) for item in tree]
+    if isinstance(tree, dict):
+        return {key: unpack(item, flat) for key, item in tree.items()}
+    return float(flat[tree])
+
+
+def pack(tree, value, flat):
+    if isinstance(tree, list):
+        if len(tree) != len(value):
+            raise ValueError("Stan draw has the wrong shape")
+        for item, cell in zip(tree, value):
+            pack(item, cell, flat)
+    elif isinstance(tree, dict):
+        for key, item in tree.items():
+            pack(item, value[key], flat)
+    else:
+        flat[tree] = value
+
+
+class OutputLayout:
+    \"\"\"One binding, shared by every draw in this request only.\"\"\"
+
+    def __init__(self, model, interface, *, parameters_only=False):
+        query = getattr(model, "output_metadata", None)
+        if not callable(query):
+            raise RuntimeError("BridgeStan output_metadata() is required")
+        metadata = query()
+        if not isinstance(metadata, dict) or metadata.get("format") != FORMAT:
+            raise ValueError("unsupported BridgeStan metadata format")
+        rows = metadata.get("outputs")
+        specs = interface["outputs"]
+        if not isinstance(rows, list) or len(rows) != len(specs):
+            raise ValueError("Stan output count mismatch")
+        layouts = {}
+        parameters = []
+        for spec, row in zip(specs, rows):
+            name = spec["name"]
+            block = spec["block"]
+            if (name in layouts or not isinstance(row, dict)
+                    or row.get("name") != name or row.get("block") != block):
+                raise ValueError(f"Stan output mismatch for {block} {name}")
+            layouts[name] = shape(spec, row.get("type"))
+            if block == "parameters":
+                parameters.append(name)
+        if parameters != interface["parameters"]:
+            raise ValueError("Stan parameter names do not match")
+        names = model.param_names()
+        # BridgeStan splits an empty comma-separated string into one item.
+        if names == [""] and model.param_num() == 0:
+            names = []
+        self.parameters = parameters
+        self.parameter_count = len(names)
+        self.count = len(names)
+        self.trees = {}
+        self.add(parameters, layouts, names)
+        if not parameters_only:
+            columns = model.param_names(include_tp=True, include_gq=True)
+            if columns == [""] and not model.param_num(
+                include_tp=True, include_gq=True
+            ):
+                columns = []
+            if columns[:len(names)] != names:
+                raise ValueError("Stan parameter coordinates do not match")
+            # Validate the parameter boundary separately. A short parameter
+            # prefix would otherwise let a draw write past its flat buffer.
+            rest = [key for key in layouts if key not in self.trees]
+            self.add(rest, layouts, columns[len(names):], len(names))
+            self.count = len(columns)
+
+    def add(self, keys, layouts, columns, start=0):
+        positions = {key: i for i, key in enumerate(columns, start)}
+        if len(positions) != len(columns):
+            raise ValueError("duplicate Stan coordinate")
+        for key in keys:
+            self.trees[key] = coordinates(key, layouts[key], positions)
+        if positions:
+            extra = next(iter(positions))
+            raise ValueError(f"unexpected Stan coordinate {extra}")
+
+    def draw(self, draws, k):
+        flat = [None] * self.parameter_count
+        for key in self.parameters:
+            pack(self.trees[key], draws[key][k], flat)
+        return np.array(flat)
+
+    def append(self, found, flat):
+        if len(flat) != self.count:
+            raise ValueError("Stan output value count mismatch")
+        for key, values in found.items():
+            values.append(unpack(self.trees[key], flat))
 
 
 def encode(entry: dict[str, Any], value: Any) -> Any:

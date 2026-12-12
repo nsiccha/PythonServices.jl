@@ -395,6 +395,7 @@ struct _PyClass
     fields::Vector{_PyField}
     root::Union{Nothing,_PyType}
     extra::Union{Nothing,_PyType}
+    form::Bool
 end
 
 struct _PyContext
@@ -511,13 +512,13 @@ function _py_component_class!(c::_PyContext, ref::AbstractString)
     end
     root = _py_type(c, schema, name * "Value")
     description = schema isa Bool ? nothing : _pyget(schema, "description")
-    push!(c.classes, _PyClass(name, description, _PyField[], root, nothing))
+    push!(c.classes, _PyClass(name, description, _PyField[], root, nothing, false))
     name
 end
 
 # Build the class `name` for an object schema; classes its fields need are
 # built first, so `c.classes` lists dependencies before their users.
-function _py_class!(c::_PyContext, name::AbstractString, schema)
+function _py_class!(c::_PyContext, name::AbstractString, schema; form=false)
     _py_check_schema(schema, name)
     required = Set(String.(something(_pyget(schema, "required"), String[])))
     taken = Set{String}()
@@ -533,7 +534,7 @@ function _py_class!(c::_PyContext, name::AbstractString, schema)
         description = field isa Bool ? nothing : _pyget(field, "description")
         _PyField(pyname, alias, T, isrequired, source, description)
     end
-    cls = _PyClass(name, _pyget(schema, "description"), fields, nothing, extra)
+    cls = _PyClass(name, _pyget(schema, "description"), fields, nothing, extra, form)
     push!(c.classes, cls)
     cls
 end
@@ -547,11 +548,7 @@ struct _PyParam
     type::_PyType
     default::Union{Nothing,String}   # Python source; `nothing` = required
     description::Union{Nothing,String}
-    embed::Bool
 end
-
-_PyParam(name, alias, marker, type, default, description) =
-    _PyParam(name, alias, marker, type, default, description, false)
 
 struct _PySuccess
     status::Int
@@ -577,7 +574,7 @@ _py_default_status(op) = length(op.responses) == 1 ? only(op.responses).status :
     any(r -> r.status == 200, op.responses) ? 200 : nothing
 _py_return_type(op) = _pyunion([r.type for r in op.responses])
 
-function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint; embed=false)
+function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint)
     name, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
     T = _py_type(c, schema, hint * _py_capwords(wire))
     default = schema isa Bool ? nothing : _pyget(schema, "default")
@@ -589,7 +586,7 @@ function _py_param(c::_PyContext, taken, wire, schema, marker, required, hint; e
         _py_value(default)
     end
     description = schema isa Bool ? nothing : _pyget(schema, "description")
-    _PyParam(name, alias, marker, T, source, description, embed)
+    _PyParam(name, alias, marker, T, source, description)
 end
 
 function _py_operation(c::_PyContext, functions, path, method, op, path_params=[])
@@ -616,7 +613,7 @@ function _py_operation(c::_PyContext, functions, path, method, op, path_params=[
         marker = get(markers, location, nothing)
         marker === nothing && throw(ArgumentError("python_service: unsupported parameter location $location"))
         required = _pyget(p, "required", false)
-        required isa Bool || throw(ArgumentError("python_service: parameter required must be boolean"))
+        required isa Bool || throw(ArgumentError("python_service: required for $wire must be boolean"))
         location == "path" && !required && throw(ArgumentError(
             "python_service: path parameter $wire must be required"))
         push!(params, _py_param(c, taken, _pyget(p, "name"), _pyget(p, "schema"), marker,
@@ -653,7 +650,8 @@ function _py_operation(c::_PyContext, functions, path, method, op, path_params=[
             # FastAPI checks presence for a possibly absent form model, then
             # validates its fields together. Keep the backend's flat keywords.
             model = _py_class!(c, _py_class_name!(c.taken, hint * "Form"), schema; form=true)
-            T = _pyunion([_pyname(model.name), _pyname("None")])
+            T = _pyname(model.name)
+            dual || (T = _pyunion([T, _pyname("None")]))
             push!(params, _PyParam("_form", nothing, dual ? "Body" : "Form", T, required ? nothing : "None",
                                    _pyget(body, "description")))
             properties = _pyget(schema, "properties")
@@ -661,7 +659,8 @@ function _py_operation(c::_PyContext, functions, path, method, op, path_params=[
                 wire = something(f.alias, f.name)
                 key, alias = _py_member_name!(taken, wire; reserved=_PY_PARAM_LOCALS)
                 default = if f.required && !required
-                    _py_value(_pyget(_pyget(properties, wire), "default"))
+                    field = _pyget(properties, wire)
+                    field isa Bool ? "None" : _py_value(_pyget(field, "default"))
                 else
                     f.default
                 end
@@ -772,8 +771,7 @@ function _py_models_file(c::_PyContext, header, title, ops)
         cls.root === nothing ? Any[] : Any[cls.root];
         cls.extra === nothing ? Any[] : Any[cls.extra]]
     names = _py_type_names(t for cls in c.classes for t in class_types(cls))
-    pydantic = ["BaseModel", "Field"]
-    push!(pydantic, "ConfigDict")
+    pydantic = ["BaseModel", "ConfigDict", "Field"]
     any(cls -> cls.root !== nothing, c.classes) && push!(pydantic, "RootModel")
     omitted = any(_py_omittable, fields) || any(_py_omittable, (p for op in ops for p in op.params))
     if omitted
@@ -818,7 +816,11 @@ function _py_models_file(c::_PyContext, header, title, ops)
         if cls.root === nothing
             isempty(body) || push!(body, "")
             config = Any[_PyKw("extra", _PyStr(cls.extra === nothing ? "forbid" : "allow"))]
-            any(f -> f.alias !== nothing, cls.fields) && push!(config, _PyKw("populate_by_name", "True"))
+            # Form keys come from the wire. Accepting Python spellings too
+            # changes which keys FastAPI declares as required.
+            if !cls.form && any(f -> f.alias !== nothing, cls.fields)
+                push!(config, _PyKw("populate_by_name", "True"))
+            end
             push!(body, "    model_config = ")
             _py_append!(body, _PyCall("ConfigDict", config), 4)
             if cls.extra !== nothing && cls.extra.head != "Any"
@@ -880,14 +882,13 @@ end
 function _py_annotated(p::_PyParam)
     args = Any[]
     p.marker == "Header" && push!(args, _PyKw("convert_underscores", "False"))
-    p.embed && push!(args, _PyKw("embed", "True"))
     p.alias === nothing || push!(args, _PyKw("alias", _PyStr(p.alias)))
     p.description === nothing || push!(args, _PyKw("description", _PyStr(p.description)))
     _PyType("Annotated", Any[_py_input_type(p), _PyCall(p.marker, args)], false)
 end
 
 _py_endpoint_params(op) = op.params
-_py_backend_params(op) = [filter(p -> p.marker != "Form", op.params); first.(op.form_fields)]
+_py_backend_params(op) = [filter(p -> p.name != "_form", op.params); first.(op.form_fields)]
 _py_operation_types(ops, params) = [t for op in ops for t in [[r.type for r in op.responses]; [p.type for p in params(op)]]]
 
 # FastAPI describes additional response models but does not validate responses
@@ -986,7 +987,7 @@ class JsonFormRoute(APIRoute):
                 key: form.getlist(key) if key in arrays else form[key]
                 for key in form
             }
-            data = json.dumps(values).encode(\"utf-8\")
+            data = json.dumps(values).encode(\"utf-8\") if values else b\"\"
             headers = [
                 (key, value) for key, value in request.scope[\"headers\"]
                 if key.lower() not in (b\"content-type\", b\"content-length\")
@@ -1122,9 +1123,9 @@ function _py_app_file(ops, header, title, version, openapi_url, docs_url, env)
         _py_append!(lines, _PyCall("app." * op.method, args), 4)
         append!(lines, _py_def_lines(op.name, [(p.name, _py_annotated(p), p.default) for p in op.params],
                                      dynamic ? _pyname("Response") : response.type, 4))
-        kwargs = Any[_PyKw(p.name, p.name) for p in op.params if p.marker != "Form"]
+        kwargs = Any[_PyKw(p.name, p.name) for p in op.params if p.name != "_form"]
         for form in op.params
-            form.marker == "Form" || continue
+            form.name == "_form" || continue
             required = form.default === nothing
             required && push!(lines, "        assert _form is not None")
             for (p, attr) in op.form_fields
@@ -1406,7 +1407,7 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
     dependencies = ["fastapi>=0.165.0", "pydantic>=2.14.4", "uvicorn>=0.55.0"]
     forms && push!(dependencies, "python-multipart>=0.0.34")
     kinds = Set(m.kind for (_, m) in models)
-    "stan" in kinds && append!(dependencies, ["bridgestan==" * _PY_BRIDGESTAN_VERSION,
+    "stan" in kinds && append!(dependencies, [_PY_BRIDGESTAN,
                                               "nutpie[stan]==" * _PY_NUTPIE_VERSION, "numpy>=2.5.5"])
     "jax" in kinds && append!(dependencies, ["jax>=0.12.1", "numpy>=2.5.5", "numpyro>=0.22.0", "scipy>=1.18.1"])
     unique!(dependencies)
@@ -1423,7 +1424,7 @@ function _py_pyproject(package, distribution, title, version, license, forms, mo
             "name" => distribution, "version" => version, "description" => title,
             "readme" => "README.md", "license" => license, "license-files" => ["LICENSE"],
             # Current model dependencies require Python 3.12; FastAPI requires 3.11.
-            "requires-python" => (">=" * _py_minimum_python(models)),
+            "requires-python" => ">=" * _py_minimum_python(models),
             "dependencies" => dependencies,
             "optional-dependencies" => Dict("test" => ["httpx2>=2.17.0", "pycodestyle>=2.15.0", "pytest>=9.2.0"])),
         "tool" => Dict("setuptools" => Dict(
@@ -1443,31 +1444,28 @@ function _py_dockerfile(package, license, python, models)
         "# Generated by PythonServices.python_service; regenerate it instead of editing.",
         "FROM python:" * python * "-slim",
         (stan ? [
-            "# BridgeStan's C++ source, for the Stan programs: the C++ toolchain compiles",
-            "# them, and its make fetches the Stan compiler with curl.",
-            "ARG BRIDGESTAN_VERSION=" * _PY_BRIDGESTAN_VERSION,
-            "ENV BRIDGESTAN=/opt/bridgestan/bridgestan-\${BRIDGESTAN_VERSION}",
+            "# The pinned BridgeStan package downloads its matching sources.",
             "RUN apt-get update \\",
             "    && apt-get install -y --no-install-recommends build-essential ca-certificates curl \\",
-            "    && rm -rf /var/lib/apt/lists/* \\",
-            "    && mkdir -p /opt/bridgestan \\",
-            "    && curl -fsSL -o /tmp/bridgestan.tar.gz \\",
-            "        https://github.com/roualdes/bridgestan/releases/download/v\${BRIDGESTAN_VERSION}/bridgestan-\${BRIDGESTAN_VERSION}.tar.gz \\",
-            "    && tar -xzf /tmp/bridgestan.tar.gz -C /opt/bridgestan \\",
-            "    && rm /tmp/bridgestan.tar.gz"] : String[])...,
+            "    && rm -rf /var/lib/apt/lists/*"] : String[])...,
         "COPY pyproject.toml README.md LICENSE /tmp/service/",
         "COPY " * package * " /tmp/service/" * package,
         "# The copies keep the build host's file modes; the installed package runs,",
         "# readable by the unprivileged user.",
         "RUN chmod -R a+rX /tmp/service \\",
         "    && pip install --no-cache-dir /tmp/service \\",
+        (stan ? [
+            "    && HOME=/opt python -c 'from bridgestan.compile import get_bridgestan_path; " *
+            "import os; os.symlink(get_bridgestan_path(), \"/opt/bridgestan\")' \\",
+            "    && export BRIDGESTAN=/opt/bridgestan \\"] : String[])...,
         (isempty(models) ? String[] : [
             "    && python -m " * package * ".runtime \\",
             "    && chmod -R a+rX \"\$(python -c 'import " * package * "; print(" * package * ".__path__[0])')\" \\"])...,
         # The compiled programs load BridgeStan's TBB library from its source.
-        (stan ? ["    && chmod -R a+rX /opt/bridgestan \\"] : String[])...,
+        (stan ? ["    && chmod -R a+rX /opt/.bridgestan \\"] : String[])...,
         "    && rm -rf /tmp/service \\",
         "    && useradd --create-home --uid 10001 service",
+        (stan ? ["ENV BRIDGESTAN=/opt/bridgestan"] : String[])...,
         "USER service",
         "WORKDIR /home/service",
         "EXPOSE 8000",
